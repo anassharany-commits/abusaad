@@ -1,0 +1,19 @@
+{
+  "name": "صندوق أبو سعد",
+  "short_name": "صندوق أبو سعد",
+  "id": "./?app=abusaad",
+  "description": "سندات الاستلام والمصروفات ورصيد الصندوق، يعمل دون إنترنت مع نسخ احتياطي إلى Google Drive.",
+  "lang": "ar",
+  "dir": "rtl",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#f2f2f7",
+  "theme_color": "#f2f2f7",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

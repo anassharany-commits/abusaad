@@ -1,0 +1,142 @@
+rules_version = '2';
+// قواعد Firestore لمشروع Firebase المشترك (anas-517923) — تشمل التطبيقين معاً:
+//   1) تطبيق ANAS:          ledgers / access / inbox   (كما هي دون تغيير)
+//   2) تطبيق صندوق أبو سعد: boxes / boxAccess / boxInbox
+// انسخ هذا الملف كاملاً إلى: Firebase ← Firestore Database ← Rules ← Publish.
+// (لا تنسخ ملف قواعد ANAS القديم بعد الآن؛ هذا الملف يحل محله لأنه يحتوي قواعد التطبيقين.)
+
+// ----- تعليقات قواعد ANAS الأصلية -----
+// قواعد حماية بيانات تطبيق ANAS على Firestore.
+// انسخ هذا الملف كاملاً إلى: Firebase ← Firestore Database ← Rules ← Publish.
+//
+// ledgers/{L}      دفتر صاحب الحساب (L = معرّفه في Firebase)، وفيه members: {بريد: صلاحية}
+//   clients/{id}   العملاء   · entries/{id} القيود   · deleted/{id} سجل القيود المحذوفة
+// access/{email}   الدفاتر المشتركة مع هذا البريد (يكتبها كل مالك لدفتره فقط)
+// inbox/{email}/items/{id}  نسخ احتياطية مرسلة إلى هذا البريد (يقرؤها ويحذفها صاحبه فقط)
+//
+// الصلاحيات: owner = كل شيء · viewer = قراءة فقط · entry = قراءة + إضافة قيود/سندات جديدة (الأنواع في perms) · reports = قراءة (التقارير)
+// perms: {بريد: {kinds, back, fwd, limit}} يحددها المالك لكل مُدخل قيود.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null && request.auth.token.email != null && request.auth.token.email_verified == true;
+    }
+    function myEmail() { return request.auth.token.email.lower(); }
+    function isOwner(L) { return signedIn() && request.auth.uid == L; }
+    function ledgerData(L) { return get(/databases/$(database)/documents/ledgers/$(L)).data; }
+    function roleIn(L) { return ledgerData(L).get('members', {}).get(myEmail(), ''); }
+    // أنواع الإدخال المسموحة لمُدخل القيود (qty = قيد كمية، receipt = سند استلام)
+    function kindsIn(L) { return ledgerData(L).get('perms', {}).get(myEmail(), {}).get('kinds', ['qty', 'receipt']); }
+    function canRead(L) { return isOwner(L) || (signedIn() && roleIn(L) in ['viewer', 'entry', 'reports']); }
+    function canAddEntry(L) { return isOwner(L) || (signedIn() && roleIn(L) == 'entry'); }
+    // إضافة عميل جديد (perms.addClient) — دون تعديل أو حذف
+    function canAddClient(L) {
+      return signedIn() && roleIn(L) == 'entry' && ledgerData(L).get('perms', {}).get(myEmail(), {}).get('addClient', false) == true;
+    }
+    function validClient() {
+      let d = request.resource.data;
+      return d.name is string && d.name.size() > 0 && d.name.size() <= 200 && !('removed' in d);
+    }
+    function validEntry(L) {
+      let d = request.resource.data;
+      return d.clientId is string && d.date is string && d.qty is number && d.amount is number && !('removed' in d)
+        && d.kind in kindsIn(L)
+        && ((d.kind == 'qty' && d.qty > 0 && d.amount == 0) || (d.kind == 'receipt' && d.amount > 0 && d.qty == 0));
+    }
+
+    match /ledgers/{L} {
+      allow read: if canRead(L);
+      allow create, update: if isOwner(L);
+
+      match /clients/{id} {
+        allow read: if canRead(L);
+        allow write: if isOwner(L);
+        allow create: if canAddClient(L) && validClient();
+      }
+      match /entries/{id} {
+        allow read: if canRead(L);
+        allow create: if canAddEntry(L) && (isOwner(L) || validEntry(L));
+        allow update, delete: if isOwner(L);
+      }
+      match /deleted/{id} {
+        allow read: if canRead(L);
+        allow write: if isOwner(L);
+      }
+    }
+
+    match /inbox/{email}/items/{id} {
+      allow read, delete: if signedIn() && myEmail() == email;
+      // بعد الاستخدام مرة واحدة: تُحذف البيانات ويبقى السجل والتقرير
+      allow update: if signedIn() && myEmail() == email && !('usedAt' in resource.data)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['usedAt', 'mode', 'report', 'data'])
+        && request.resource.data.usedAt is int && !('data' in request.resource.data);
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['fromEmail', 'fromName', 'sentAt', 'clients', 'entries', 'data'])
+        && request.resource.data.fromEmail == myEmail()
+        && request.resource.data.data is string && request.resource.data.data.size() < 1000000;
+    }
+
+    match /access/{email} {
+      allow read: if signedIn() && myEmail() == email;
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['ledgers'])
+        && request.resource.data.ledgers.keys().hasOnly([request.auth.uid]);
+      allow update: if signedIn()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['ledgers'])
+        && request.resource.data.ledgers.diff(resource.data.get('ledgers', {})).affectedKeys().hasOnly([request.auth.uid]);
+    }
+
+    // =========================================================== صندوق أبو سعد
+    // boxes/{L}            صندوق المالك (L = معرّفه في Firebase)، وفيه members: {بريد: صلاحية} و perms
+    //   entries/{id}       الحركات: kind = receipt (سند استلام) | expense (قيد صرف)
+    //   deleted/{id}       سجل الحركات المحذوفة · cats/{id} البنود · meta/box الرصيد الافتتاحي واسم الجهة
+    // boxAccess/{email}    الصناديق المشتركة مع هذا البريد
+    // boxInbox/{email}/items/{id}  نسخ احتياطية مرسلة إلى هذا البريد
+    function boxData(L) { return get(/databases/$(database)/documents/boxes/$(L)).data; }
+    function boxRole(L) { return boxData(L).get('members', {}).get(myEmail(), ''); }
+    function boxKinds(L) { return boxData(L).get('perms', {}).get(myEmail(), {}).get('kinds', ['receipt', 'expense']); }
+    function boxRead(L) { return isOwner(L) || (signedIn() && boxRole(L) in ['viewer', 'entry']); }
+    function validMove(L) {
+      let d = request.resource.data;
+      return d.kind in boxKinds(L) && d.kind in ['receipt', 'expense']
+        && d.date is string && d.amount is int && d.amount > 0 && d.catId is string
+        && d.by == myEmail() && !('removed' in d);
+    }
+
+    match /boxes/{L} {
+      allow read: if boxRead(L);
+      allow create, update: if isOwner(L);
+
+      match /entries/{id} {
+        allow read: if boxRead(L);
+        allow create: if isOwner(L) || (signedIn() && boxRole(L) == 'entry' && validMove(L));
+        allow update, delete: if isOwner(L);
+      }
+      match /{col}/{id} {
+        allow read: if boxRead(L) && col in ['deleted', 'cats', 'meta'];
+        allow write: if isOwner(L) && col in ['deleted', 'cats', 'meta'];
+      }
+    }
+
+    match /boxInbox/{email}/items/{id} {
+      allow read, delete: if signedIn() && myEmail() == email;
+      allow update: if signedIn() && myEmail() == email && !('usedAt' in resource.data)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['usedAt', 'mode', 'report', 'data'])
+        && request.resource.data.usedAt is int && !('data' in request.resource.data);
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['fromEmail', 'fromName', 'sentAt', 'entries', 'data'])
+        && request.resource.data.fromEmail == myEmail()
+        && request.resource.data.data is string && request.resource.data.data.size() < 1000000;
+    }
+
+    match /boxAccess/{email} {
+      allow read: if signedIn() && myEmail() == email;
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['ledgers'])
+        && request.resource.data.ledgers.keys().hasOnly([request.auth.uid]);
+      allow update: if signedIn()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['ledgers'])
+        && request.resource.data.ledgers.diff(resource.data.get('ledgers', {})).affectedKeys().hasOnly([request.auth.uid]);
+    }
+  }
+}
