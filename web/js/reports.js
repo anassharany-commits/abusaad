@@ -34,34 +34,6 @@ export function balance(entries, opening = 0, before = null) {
   return b;
 }
 
-/** آخر count فترات (بما فيها الحالية) بترتيب زمني تصاعدي، تشمل الفارغة. */
-export function series(entries, period, count = 12) {
-  const out = [];
-  let start = periodStart(period);
-  for (let i = 0; i < count; i++) {
-    out.unshift(summarize(entries, ymd(start), ymd(periodEnd(period, start))));
-    start = period === 'week' ? addDays(start, -7) : addMonths(start, -1);
-  }
-  return out;
-}
-
-/** فترة يحددها المستخدم من تاريخ إلى تاريخ (شاملة اليومين). التقسيم يومي حتى 62 يوماً، وشهري لما هو أطول. */
-export function customSeries(entries, from, toInclusive) {
-  const end = ymd(addDays(parseYmd(toInclusive), 1));
-  const days = Math.max(1, Math.round((parseYmd(end) - parseYmd(from)) / 864e5));
-  const unit = days <= 62 ? 'day' : 'month';
-  const list = [];
-  let s = unit === 'day' ? parseYmd(from) : startOfMonth(parseYmd(from));
-  while (ymd(s) < end) {
-    const next = unit === 'day' ? addDays(s, 1) : addMonths(s, 1);
-    const a = ymd(s) < from ? from : ymd(s);
-    const b = ymd(next) > end ? end : ymd(next);
-    list.push(summarize(entries, a, b));
-    s = next;
-  }
-  return { unit, days, list, total: summarize(entries, from, end), end };
-}
-
 /** المجاميع حسب البند لنوع واحد في الفترة، من الأكبر للأصغر. */
 export function byCategory(entries, kind, catsById, from, to) {
   const m = new Map();
@@ -85,18 +57,24 @@ export function label(s, period, short = false) {
 }
 
 /** CSV مع BOM ليفتحه Excel بالعربية بشكل صحيح: الملخص، ثم كشف الحركات، ثم المحذوفات. */
-export function csv({ title, period, opening, closing, sum, moves, deleted, catName, methodName }) {
+export function csv({ title, period, opening, closing, sum, moves, deleted, catName, methodName, purposeName = () => '', scoped = null }) {
   const q = (v) => `"${String(v).replace(/"/g, '""')}"`;
   const m2 = (minor) => (minor / 100).toFixed(2);
-  const rows = [[title], [period], [],
-    ['رصيد أول الفترة', m2(opening)], ['إجمالي المقبوضات', m2(sum.inc)], ['إجمالي المصروفات', m2(sum.exp)],
-    ['صافي الفترة', m2(sum.net)], ['رصيد آخر الفترة', m2(closing)], [],
-    ['النوع', 'الرقم', 'التاريخ', 'البند', 'الطرف', 'طريقة الدفع', 'وارد', 'منصرف', 'الرصيد', 'ملاحظات']];
-  let bal = opening;
+  // التقرير المحدد (نوع أو بند أو المديونيات): مجموع تراكمي بدل رصيد الصندوق.
+  const head = scoped
+    ? (scoped.debts
+      ? [['سلف صُرفت', m2(scoped.sum.exp)], ['سُدّد من السلف', m2(scoped.sum.inc)], ['صافي مديونية الفترة', m2(scoped.sum.exp - scoped.sum.inc)]]
+      : [['الإجمالي', m2(scoped.sum.inc + scoped.sum.exp)], ['عدد الحركات', scoped.sum.count]])
+    : [['رصيد أول الفترة', m2(opening)], ['إجمالي المقبوضات', m2(sum.inc)], ['إجمالي المصروفات', m2(sum.exp)],
+      ['صافي الفترة', m2(sum.net)], ['رصيد آخر الفترة', m2(closing)]];
+  const rows = [[title], [period], [], ...head, [],
+    ['النوع', 'الرقم', 'التاريخ', 'البند', 'الطرف', 'نوع الصرف/الاستلام', 'طريقة الدفع', 'وارد', 'منصرف',
+      scoped ? (scoped.debts ? 'صافي المديونية' : 'المجموع التراكمي') : 'الرصيد', 'ملاحظات']];
+  let bal = scoped ? 0 : opening;
   for (const e of moves) {
     const isIn = e.kind !== 'expense';
-    bal += isIn ? e.amount : -e.amount;
-    rows.push([isIn ? 'سند استلام' : 'قيد صرف', e.no || '', e.date, catName(e), e.party || '', methodName(e),
+    bal += scoped && !scoped.debts ? e.amount : scoped?.debts ? (isIn ? -e.amount : e.amount) : isIn ? e.amount : -e.amount;
+    rows.push([isIn ? 'سند استلام' : 'قيد صرف', e.no || '', e.date, catName(e), e.party || '', purposeName(e), methodName(e),
       isIn ? m2(e.amount) : '', isIn ? '' : m2(e.amount), m2(bal), e.note || '']);
   }
   if (deleted.length) {
@@ -106,4 +84,23 @@ export function csv({ title, period, opening, closing, sum, moves, deleted, catN
     }
   }
   return '﻿' + rows.map((r) => r.map(q).join(',')).join('\r\n');
+}
+
+/**
+ * متابعة الأشخاص: لكل شخص مجموع ما صُرف له (سلفة / مقابل عمل / سداد مستحقات)،
+ * وما سدّده من السلف، والمتبقي عليه (outstanding = السلف − المسدد).
+ */
+export function peopleLedger(entries, people) {
+  const blank = (person) => ({ person, advance: 0, repaid: 0, work: 0, dues: 0, received: 0, count: 0, last: 0 });
+  const map = new Map(people.map((p) => [p.id, blank(p)]));
+  for (const e of entries) {
+    if (!e.personId) continue;
+    if (!map.has(e.personId)) map.set(e.personId, blank({ id: e.personId, name: e.party || '—' }));
+    const r = map.get(e.personId);
+    r.count++; r.last = Math.max(r.last, e.createdAt || 0);
+    if (e.kind === 'expense') { if (e.purpose in { advance: 1, work: 1, dues: 1 }) r[e.purpose] += e.amount; }
+    else if (e.purpose === 'repay') r.repaid += e.amount;
+    else r.received += e.amount;
+  }
+  return [...map.values()].map((r) => ({ ...r, outstanding: r.advance - r.repaid }));
 }

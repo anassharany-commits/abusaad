@@ -5,6 +5,7 @@
 //   deleted  سجل دائم للحركات المحذوفة (لا يُمسح)
 //   cats     البنود: تعديلات على البنود الجاهزة (الاسم/الإخفاء) والبنود التي يضيفها المالك
 //   meta     إعدادات الصندوق المشتركة: الرصيد الافتتاحي واسم الجهة (سجل واحد id = 'box')
+//   people   الأشخاص (يُصرف لهم: سلفة / مقابل عمل / سداد مستحقات، وتُتابَع سلفهم)
 //   backups  النسخ المحلية · outbox ما ينتظر الرفع إلى السحابة
 import { uuid, toMinor, ymd } from './util.js';
 import { dbName, can, perms, KINDS, APP } from './account.js';
@@ -12,8 +13,8 @@ import { dbName, can, perms, KINDS, APP } from './account.js';
 const NO_PERMISSION = 'ليست لديك صلاحية لهذه العملية في هذا الصندوق.';
 const mustManage = () => { if (!can.manage) throw new Error(NO_PERMISSION); };
 
-const DB_VERSION = 1;
-export const SYNCED = ['cats', 'entries', 'deleted', 'meta'];   // ما يُزامَن مع السحابة
+const DB_VERSION = 2;
+export const SYNCED = ['cats', 'entries', 'deleted', 'meta', 'people'];   // ما يُزامَن مع السحابة
 let dbPromise;
 const listeners = new Set();
 
@@ -35,10 +36,11 @@ function open() {
     req.onupgradeneeded = (ev) => {
       const db = req.result;
       if (ev.oldVersion < 1) {
-        for (const s of SYNCED) db.createObjectStore(s, { keyPath: 'id' });
+        for (const s of ['cats', 'entries', 'deleted', 'meta']) db.createObjectStore(s, { keyPath: 'id' });
         db.createObjectStore('backups', { keyPath: 'id' });
         db.createObjectStore('outbox', { keyPath: 'key' });
       }
+      if (ev.oldVersion < 2) db.createObjectStore('people', { keyPath: 'id' });
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
@@ -200,6 +202,39 @@ export async function deleteCat(id) {
   await write(['cats'], (tx) => { tx.objectStore('cats').delete(id); queue(tx, 'cats', id); });
 }
 
+// ---- الأشخاص ----
+/** نوع الصرف لشخص، ونوع الاستلام منه (repay = سداد سلفة). */
+export const PURPOSES = { advance: 'سلفة', work: 'مقابل عمل', dues: 'سداد مستحقات' };
+export const RECEIPT_PURPOSES = { repay: 'سداد سلفة', other: 'استلام عادي' };
+export const allPeople = async () => (await all('people')).sort((a, b) => a.name.localeCompare(b.name, 'ar'));
+
+/** إضافة شخص أو تعديل بياناته (للمالك). */
+export async function savePerson({ id, name, phone = '', note = '' }) {
+  mustManage();
+  name = String(name || '').replace(/\s+/g, ' ').trim();
+  if (!name) throw new Error('اكتب اسم الشخص.');
+  if (name.length > 80) throw new Error('الاسم طويل جداً.');
+  const people = await allPeople();
+  const cur = id ? people.find((p) => p.id === id) : null;
+  if (id && !cur) throw new Error('الشخص غير موجود.');
+  const dup = people.find((p) => p.id !== id && nameKey(p.name) === nameKey(name));
+  if (dup) throw new Error(`يوجد شخص بنفس الاسم: «${dup.name}».`);
+  const now = Date.now(), pid = id || uuid();
+  await write(['people'], (tx) => {
+    tx.objectStore('people').put({ ...(cur || {}), id: pid, name, phone: String(phone || '').trim().slice(0, 30),
+      note: String(note || '').trim().slice(0, 200), createdAt: cur?.createdAt || now, updatedAt: now });
+    queue(tx, 'people', pid);
+  });
+  return pid;
+}
+/** حذف شخص لم تُسجَّل له أي حركة. */
+export async function deletePerson(id) {
+  mustManage();
+  const used = [...await allEntries(), ...await allDeleted()].some((e) => e.personId === id);
+  if (used) throw new Error('لهذا الشخص حركات مسجلة، فلا يمكن حذفه.');
+  await write(['people'], (tx) => { tx.objectStore('people').delete(id); queue(tx, 'people', id); });
+}
+
 // ---- إعدادات الصندوق (الرصيد الافتتاحي واسم الجهة) ----
 export async function getMeta() {
   const db = await open();
@@ -216,19 +251,6 @@ export async function saveMeta(patch) {
 }
 
 // ---- الحركات ----
-/** التواريخ المسموحة حسب صلاحية المستخدم: المالك أي تاريخ، والمستخدم المضاف ما حدده له المالك. */
-export function entryDateRange(base = new Date()) {
-  const d = (n) => ymd(new Date(base.getFullYear(), base.getMonth(), base.getDate() + n));
-  const p = perms();
-  return { min: p.back < 0 ? '2000-01-01' : d(-p.back), now: d(0), max: p.fwd < 0 ? '2099-12-31' : d(p.fwd), back: p.back, fwd: p.fwd };
-}
-/** وصف التواريخ المسموحة للمستخدم. */
-export function dateRuleText() {
-  const { back, fwd } = perms();
-  if (back < 0 && fwd < 0) return 'أي تاريخ';
-  const part = (n, one, many) => (n < 0 ? `أي يوم ${many}` : n === 0 ? '' : n === 1 ? one : `حتى ${n} أيام ${many}`);
-  return ['اليوم', part(back, 'أمس', 'قبله'), part(fwd, 'غداً', 'بعده')].filter(Boolean).join('، ');
-}
 /** الحد اليومي لكل نوع للمستخدم (Infinity = مفتوح). */
 export const dailyLimit = () => (perms().limit < 0 ? Infinity : perms().limit);
 
@@ -265,15 +287,21 @@ export async function ensureNumbers() {
 }
 
 /** الحركة بعد إنشائها لا تُعدَّل: هذه الدالة تضيف فقط (وترفض تجاوز الحد اليومي). */
-export async function addEntry({ kind, date, amount, catId, party = '', method = 'cash', note = '', by = '' }) {
+export async function addEntry({ kind, date, amount, catId, party = '', personId = '', purpose = '', method = 'cash', note = '', by = '' }) {
   if (!(kind in KINDS)) throw new Error('نوع الإدخال غير معروف.');
   if (!can.addKind(kind)) throw new Error(NO_PERMISSION);
-  const { min, max } = entryDateRange();
-  if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date) || date < min || date > max) throw new Error(`التاريخ المسموح لك: ${dateRuleText()}.`);
+  if (date !== ymd(new Date())) throw new Error('تاريخ الحركة هو تاريخ اليوم دائماً.');
   if (!(Number(amount) > 0)) throw new Error('المبلغ يجب أن يكون أكبر من صفر.');
   const cat = (await allCats()).find((c) => c.id === catId);
   if (!cat || cat.type !== kind) throw new Error('اختر البند.');
   if (!(method in METHODS)) method = 'cash';
+  if (personId) {
+    const person = (await allPeople()).find((p) => p.id === personId);
+    if (!person) throw new Error('الشخص غير موجود في القائمة.');
+    party = person.name;
+    if (kind === 'expense' && !(purpose in PURPOSES)) throw new Error('اختر نوع الصرف: سلفة أو مقابل عمل أو سداد مستحقات.');
+    if (kind === 'receipt' && !(purpose in RECEIPT_PURPOSES)) purpose = 'other';
+  } else purpose = '';
   const limit = dailyLimit();
   if (Number.isFinite(limit)) {
     const mine = (await allEntries()).filter((e) => e.date === date && e.kind === kind && (!by || e.by === by)).length;
@@ -284,7 +312,7 @@ export async function addEntry({ kind, date, amount, catId, party = '', method =
     const now = Date.now();
     const id = uuid();
     tx.objectStore('entries').add({ id, no, kind, date, amount: toMinor(amount), catId, party: String(party).trim().slice(0, 120),
-      method, note: String(note).trim(), createdAt: now, updatedAt: now, ...(by ? { by } : {}) });
+      ...(personId ? { personId, purpose } : {}), method, note: String(note).trim(), createdAt: now, updatedAt: now, ...(by ? { by } : {}) });
     queue(tx, 'entries', id);
   });
   return no;
@@ -310,18 +338,25 @@ const parseMs = (s, d = Date.now()) => Date.parse(s) || d;
 
 const entryOut = (e) => ({
   id: e.id, ...(e.no ? { no: e.no } : {}), kind: e.kind, date: e.date, amount: money2(e.amount), catId: e.catId,
-  party: e.party || '', method: e.method || 'cash', note: e.note || '', ...(e.by ? { by: e.by } : {}),
+  party: e.party || '', ...(e.personId ? { personId: e.personId, purpose: e.purpose || '' } : {}),
+  method: e.method || 'cash', note: e.note || '', ...(e.by ? { by: e.by } : {}),
   createdAt: iso(e.createdAt), updatedAt: iso(e.updatedAt || e.createdAt),
 });
 const entryIn = (e) => ({
   id: String(e.id).toLowerCase(), ...(e.no ? { no: Number(e.no) } : {}), kind: e.kind === 'expense' ? 'expense' : 'receipt',
   date: /^\d{4}-\d{2}-\d{2}$/.test(e.date) ? e.date : ymd(new Date(Date.parse(e.date))),
-  amount: toMinor(Number(e.amount) || 0), catId: String(e.catId || ''), party: e.party ?? '', method: e.method in METHODS ? e.method : 'cash',
+  amount: toMinor(Number(e.amount) || 0), catId: String(e.catId || ''), party: e.party ?? '',
+  ...(e.personId ? { personId: String(e.personId), purpose: String(e.purpose || '') } : {}), method: e.method in METHODS ? e.method : 'cash',
   note: e.note ?? '', ...(e.by ? { by: e.by } : {}), createdAt: parseMs(e.createdAt), updatedAt: parseMs(e.updatedAt, parseMs(e.createdAt)),
 });
 
+const personOut = (p) => ({ id: p.id, name: p.name, phone: p.phone || '', note: p.note || '',
+  createdAt: iso(p.createdAt || Date.now()), updatedAt: iso(p.updatedAt || p.createdAt || Date.now()) });
+const personIn = (p) => ({ id: String(p.id), name: String(p.name ?? '').trim() || '—', phone: p.phone || '', note: p.note || '',
+  createdAt: parseMs(p.createdAt), updatedAt: parseMs(p.updatedAt) });
+
 export async function makeSnapshot() {
-  const [entries, deleted, cats, meta] = await Promise.all([allEntries(), allDeleted(), all('cats'), getMeta()]);
+  const [entries, deleted, cats, meta, people] = await Promise.all([allEntries(), allDeleted(), all('cats'), getMeta(), allPeople()]);
   return {
     app: SNAP_APP,
     schemaVersion: 1,
@@ -331,6 +366,7 @@ export async function makeSnapshot() {
     meta: { opening: money2(meta.opening), openingDate: meta.openingDate || '', org: meta.org || '' },
     categories: cats.map((c) => ({ id: c.id, type: c.type, name: c.name, hidden: !!c.hidden, ...(c.order != null ? { order: c.order } : {}),
       createdAt: iso(c.createdAt || Date.now()), updatedAt: iso(c.updatedAt || Date.now()) })).sort((a, b) => a.id.localeCompare(b.id)),
+    people: people.map(personOut).sort((a, b) => a.id.localeCompare(b.id)),
     entries: entries.sort((a, b) => a.date.localeCompare(b.date) || a.createdAt - b.createdAt).map(entryOut),
     deletedEntries: deleted.sort((a, b) => a.deletedAt - b.deletedAt).map((d) => ({ ...entryOut(d), catName: d.catName || '', deletedAt: iso(d.deletedAt) })),
   };
@@ -339,13 +375,13 @@ export async function makeSnapshot() {
 /** بصمة المحتوى فقط (بلا وقت الإنشاء) لاكتشاف التغيّر الحقيقي. */
 export function contentOf(s) {
   const byId = (a, b) => a.id.localeCompare(b.id);
-  return JSON.stringify({ meta: s.meta, cats: [...s.categories].sort(byId), entries: [...s.entries].sort(byId), deleted: [...(s.deletedEntries || [])].sort(byId) });
+  return JSON.stringify({ meta: s.meta, cats: [...s.categories].sort(byId), people: [...(s.people || [])].sort(byId), entries: [...s.entries].sort(byId), deleted: [...(s.deletedEntries || [])].sort(byId) });
 }
 /** هل البيانات فارغة (لا حركات ولا بنود معدّلة ولا رصيد)؟ */
-export const isEmptySnapshot = (s) => !s.entries.length && !s.categories.length && !(s.deletedEntries || []).length && Number(s.meta?.opening || 0) === 0;
+export const isEmptySnapshot = (s) => !s.entries.length && !s.categories.length && !(s.people || []).length && !(s.deletedEntries || []).length && Number(s.meta?.opening || 0) === 0;
 
 export function validateSnapshot(s) {
-  if (s && Array.isArray(s.clients)) throw new Error('هذا الملف نسخة من تطبيق ANAS، وليس من «صندوق أبو سعد».');
+  if (s && Array.isArray(s.clients)) throw new Error('هذا الملف نسخة من تطبيق ANAS، وليس من تطبيق SAAD.');
   if (!s || typeof s !== 'object' || s.app !== SNAP_APP || !Array.isArray(s.entries)) throw new Error('ملف النسخة الاحتياطية تالف أو غير مقروء.');
   if (s.schemaVersion > 1) throw new Error('هذه النسخة أُنشئت بإصدار أحدث من التطبيق.');
   return s;
@@ -373,9 +409,10 @@ export async function restoreSnapshot(snapshot) {
   mustManage();
   validateSnapshot(snapshot);
   const deletedIds = new Set((await allDeleted()).map((d) => d.id));
-  const [oldEntries, oldCats] = await Promise.all([allEntries(), all('cats')]);
-  return write(['cats', 'entries', 'deleted', 'meta'], (tx) => {
-    const es = tx.objectStore('entries'), cs = tx.objectStore('cats'), ds = tx.objectStore('deleted');
+  const [oldEntries, oldCats, oldPeople] = await Promise.all([allEntries(), all('cats'), allPeople()]);
+  return write(['cats', 'entries', 'deleted', 'meta', 'people'], (tx) => {
+    const es = tx.objectStore('entries'), cs = tx.objectStore('cats'), ds = tx.objectStore('deleted'), ps = tx.objectStore('people');
+    for (const p of oldPeople) queue(tx, 'people', p.id);
     // المزامنة: كل ما كان قبل الاستعادة وكل ما بعدها يُرفع (الغائب يُرفع كمحذوف).
     for (const e of oldEntries) queue(tx, 'entries', e.id);
     for (const c of oldCats) queue(tx, 'cats', c.id);
@@ -384,8 +421,9 @@ export async function restoreSnapshot(snapshot) {
       deletedIds.add(rec.id);
       ds.put(rec); queue(tx, 'deleted', rec.id);
     }
-    es.clear(); cs.clear();
+    es.clear(); cs.clear(); ps.clear();
     for (const c of snapshot.categories ?? []) { const r = catIn(c); cs.put(r); queue(tx, 'cats', r.id); }
+    for (const p of snapshot.people ?? []) { const r = personIn(p); ps.put(r); queue(tx, 'people', r.id); }
     for (const e of snapshot.entries) {
       const r = entryIn(e);
       if (deletedIds.has(r.id)) continue;
@@ -403,7 +441,15 @@ export async function restoreSnapshot(snapshot) {
 export async function mergeSnapshot(snapshot) {
   mustManage();
   validateSnapshot(snapshot);
-  const [entries, deleted, cats] = await Promise.all([allEntries(), allDeleted(), allCats()]);
+  const [entries, deleted, cats, people] = await Promise.all([allEntries(), allDeleted(), allCats(), allPeople()]);
+  const pById = new Map(people.map((p) => [p.id, p])), pByName = new Map(people.map((p) => [nameKey(p.name), p]));
+  const pMap = new Map(), newPeople = [];
+  for (const raw of snapshot.people ?? []) {
+    const p = personIn(raw);
+    const hit = pById.get(p.id) || pByName.get(nameKey(p.name));
+    if (hit) { pMap.set(p.id, hit.id); continue; }
+    newPeople.push(p); pById.set(p.id, p); pByName.set(nameKey(p.name), p); pMap.set(p.id, p.id);
+  }
   const catById = new Map(cats.map((c) => [c.id, c]));
   const catByName = new Map(cats.map((c) => [`${c.type}|${nameKey(c.name)}`, c]));
   const catMap = new Map(), newCats = [];
@@ -421,6 +467,7 @@ export async function mergeSnapshot(snapshot) {
   for (const raw of snapshot.entries) {
     const e = entryIn(raw);
     e.catId = catMap.get(e.catId) || e.catId;
+    if (e.personId) e.personId = pMap.get(e.personId) || e.personId;
     if (entryIds.has(e.id) || deletedIds.has(e.id) || sigs.has(sig(e))) { skipped++; continue; }
     entryIds.add(e.id); sigs.add(sig(e)); fresh.push(e);
   }
@@ -429,8 +476,9 @@ export async function mergeSnapshot(snapshot) {
     let max = await maxNo(kind);
     for (const e of fresh) if (e.kind === kind) e.no = ++max;
   }
-  if (newCats.length || fresh.length) {
-    await write(['cats', 'entries'], (tx) => {
+  if (newCats.length || fresh.length || newPeople.length) {
+    await write(['cats', 'entries', 'people'], (tx) => {
+      for (const p of newPeople) { tx.objectStore('people').put(p); queue(tx, 'people', p.id); }
       for (const c of newCats) { tx.objectStore('cats').put(c); queue(tx, 'cats', c.id); }
       for (const e of fresh) { tx.objectStore('entries').put(e); queue(tx, 'entries', e.id); }
     });

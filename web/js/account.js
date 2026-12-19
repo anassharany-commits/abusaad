@@ -75,10 +75,10 @@ export const can = {
 export const KINDS = { receipt: 'سند استلام', expense: 'قيد صرف' };
 /**
  * view/reports: عرض الحركات / التقارير. kinds: ما يضيفه (receipt، expense).
- * back/fwd: الأيام المسموحة قبل اليوم وبعده (-1 = أي تاريخ). limit: الحد اليومي لكل نوع (-1 = مفتوح).
+ * limit: الحد اليومي لكل نوع (-1 = مفتوح).
  */
-export const DEFAULT_PERMS = { view: true, reports: false, kinds: ['receipt', 'expense'], back: 1, fwd: 0, limit: 10 };
-const OWNER_PERMS = { view: true, reports: true, kinds: ['receipt', 'expense'], back: -1, fwd: -1, limit: -1 };
+export const DEFAULT_PERMS = { view: true, reports: false, kinds: ['receipt', 'expense'], limit: 10 };
+const OWNER_PERMS = { view: true, reports: true, kinds: ['receipt', 'expense'], limit: -1 };
 /** من يضيف دون صلاحية «العرض» يرى بيانات آخر هذا العدد من الأيام فقط. */
 export const RECENT_DAYS = 30;
 /** أقدم تاريخ يراه المستخدم (null = كل شيء). */
@@ -95,7 +95,7 @@ export function normPerms(p, r = 'entry') {
   return {
     view: typeof p?.view === 'boolean' ? p.view : true,
     reports: typeof p?.reports === 'boolean' ? p.reports : r !== 'entry',
-    kinds, back: n(p?.back, DEFAULT_PERMS.back), fwd: n(p?.fwd, DEFAULT_PERMS.fwd), limit: limit === 0 ? 1 : limit,
+    kinds, limit: limit === 0 ? 1 : limit,
   };
 }
 /** role لقواعد الخادم: entry إن كان يضيف شيئاً، وإلا viewer. */

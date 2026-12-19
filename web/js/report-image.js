@@ -6,7 +6,7 @@ const C = {
   bg: '#f2f2f7', card: '#ffffff', text: '#111114', muted: '#6e6e73', sep: '#e3e3e8',
   accent: '#0d7c66', accentSoft: '#c6ebe1', success: '#1f9d55', danger: '#e5341f',
 };
-const FONT = '-apple-system, BlinkMacSystemFont, "SF Arabic", "Segoe UI", Tahoma, sans-serif';
+const FONT = '"IBM Plex Sans Arabic", -apple-system, BlinkMacSystemFont, "SF Arabic", "Segoe UI", Tahoma, sans-serif';
 const font = (size, weight = 400) => `${weight} ${size}px ${FONT}`;
 
 /**
@@ -50,8 +50,8 @@ function layout(ctx, m, draw) {
   // الترويسة
   if (draw) {
     ctx.fillStyle = C.accent; ctx.fillRect(0, 0, W, 236);
-    text(ctx, fit(ctx, m.brand || '', 300, font(28, 800)), L, 84, font(28, 800), 'rgba(255,255,255,.9)', 'left');
-    text(ctx, fit(ctx, m.title, inner - 330, font(52, 800)), R, 96, font(52, 800), '#ffffff');
+    text(ctx, fit(ctx, m.brand || '', 300, font(28, 600)), L, 84, font(28, 600), 'rgba(255,255,255,.9)', 'left');
+    text(ctx, fit(ctx, m.title, inner - 330, font(52, 600)), R, 96, font(52, 600), '#ffffff');
     text(ctx, fit(ctx, m.subtitle, inner, font(34, 600)), R, 152, font(34, 600), 'rgba(255,255,255,.92)');
     text(ctx, fit(ctx, m.period, inner, font(28)), R, 202, font(28), 'rgba(255,255,255,.85)');
   }

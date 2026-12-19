@@ -2,7 +2,7 @@
 //
 // - الجهاز يبقى المصدر الأول: كل تعديل يُحفظ محلياً فوراً (IndexedDB) ويُضاف إلى «صندوق الإرسال»،
 //   ثم يُرفع إلى Firestore عند توفر الإنترنت. والتعديلات من الأجهزة الأخرى تُسحب كل دقيقة.
-// - كل حساب له صندوق في Firestore: boxes/{uid}، وفيه entries وdeleted وcats وmeta.
+// - كل حساب له صندوق في Firestore: boxes/{uid}، وفيه entries وdeleted وcats وmeta وpeople.
 //   (المجموعات بأسماء مختلفة عن تطبيق ANAS في نفس مشروع Firebase، فلا تختلط البيانات.)
 // - المالك يضيف مستخدمين بالبريد وصلاحية (viewer | entry) في boxes/{uid}.members،
 //   ويُكتب في boxAccess/{email} حتى يعرف المستخدم المضاف أي دفاتر شاركها معه غيره.
@@ -381,7 +381,7 @@ export async function resetOwnLedger() {
     } while (token);
     return out;
   };
-  for (const col of ['entries', 'cats', 'meta']) {
+  for (const col of ['entries', 'cats', 'meta', 'people']) {
     const ids = await names(col);
     for (let i = 0; i < ids.length; i += 400) await commit(ids.slice(i, i + 400).map((id) => toWrite(L, { col, id })));
   }

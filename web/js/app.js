@@ -1,4 +1,4 @@
-// صندوق أبو سعد — الواجهة والتنقل.
+// SAAD — الواجهة والتنقل.
 import * as db from './db.js';
 import * as sync from './sync.js';
 import * as rep from './reports.js';
@@ -7,14 +7,14 @@ import * as acct from './account.js';
 import * as pin from './pin.js';
 import * as cloud from './cloud.js';
 import { icon } from './icons.js';
-import { esc, money, num, parseNumber, toMinor, settings, today, fmtDate, fmtDateTime, relTime, parseYmd, addDays, startOfMonth, addMonths } from './util.js';
+import { esc, money, num, parseNumber, toMinor, settings, today, ymd, fmtDate, fmtDateTime, relTime, parseYmd, addDays, startOfMonth, addMonths } from './util.js';
 
-const APP_NAME = 'صندوق أبو سعد';
+const APP_NAME = 'SAAD';
 const $ = (s, r = document) => r.querySelector(s);
 const view = $('#view');
 const ui = { search: '', mkind: 'all', mper: 'month', period: 'month', offset: 0,
   from: rep.currentRange('month').from, to: today(), day: today() };
-let data = { entries: [], deleted: [], cats: [], catsById: new Map(), meta: { opening: 0, org: '' } };
+let data = { entries: [], deleted: [], cats: [], catsById: new Map(), people: [], peopleById: new Map(), meta: { opening: 0, org: '' } };
 let lastRoute = '';
 
 // ---------------------------------------------------------------- التنقل
@@ -25,30 +25,31 @@ function route() {
 const go = (hash) => { location.hash = hash; };
 const can = acct.can;
 const shared = () => acct.ledger();   // صندوق شاركه معي غيري (null = صندوقي)
-const ymdOf = (x) => `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`;
-const nextDay = (s) => ymdOf(addDays(parseYmd(s), 1));
+const nextDay = (s) => ymd(addDays(parseYmd(s), 1));
 
 async function load() {
-  const [entries, deleted, cats, meta] = await Promise.all([db.allEntries(), db.allDeleted(), db.allCats(), db.getMeta()]);
-  data = { entries, deleted, cats, catsById: new Map(cats.map((c) => [c.id, c])), meta };
+  const [entries, deleted, cats, meta, people] = await Promise.all([db.allEntries(), db.allDeleted(), db.allCats(), db.getMeta(), db.allPeople()]);
+  data = { entries, deleted, cats, catsById: new Map(cats.map((c) => [c.id, c])), meta, people, peopleById: new Map(people.map((p) => [p.id, p])) };
 }
 
 async function render() {
   await load();
   const r = route();
   // الصلاحيات: الصفحات غير المسموحة تعود للرئيسية.
-  if ((r.name === 'moves' && !can.moves) || (r.name === 'reports' && !can.reports)
+  if ((r.name === 'moves' && !can.moves) || (r.name === 'reports' && !can.reports) || (r.name === 'people' && !can.viewEntries)
     || (['restore', 'users', 'cats'].includes(r.name) && !can.manage)) { go('#/'); return; }
   document.body.classList.toggle('no-moves', !can.moves);
   document.body.classList.toggle('no-reports', !can.reports);
   const key = r.name + '/' + r.id;
-  const views = { home: vHome, moves: vMoves, reports: vReports, settings: vSettings, restore: vRestore, users: vUsers, cats: vCats };
+  const views = { home: vHome, moves: vMoves, reports: vReports, settings: vSettings, restore: vRestore, users: vUsers, cats: vCats, people: vPeople };
   view.innerHTML = (views[r.name] || vHome)(r.id);
   document.body.classList.toggle('home-mode', !views[r.name] || r.name === 'home');   // الرئيسية بلا شريط سفلي
-  const tab = { restore: 'settings', users: 'settings', cats: 'settings' }[r.name] || r.name;
+  const tab = { restore: 'settings', users: 'settings', cats: 'settings', people: 'home' }[r.name] || r.name;
   document.querySelectorAll('.tabbar a').forEach((a) => a.classList.toggle('on', a.dataset.tab === tab));
   if (key !== lastRoute) { window.scrollTo(0, 0); lastRoute = key; }
   if (r.name === 'moves') renderMoveList();
+  const ps = $('#psearch');
+  if (ps) ps.oninput = () => { ui.psearch = ps.value; const l = ledgerOf(); $('#peopleList').innerHTML = peopleListHtml(l.filter((r) => r.outstanding > 0).sort((a, b) => b.outstanding - a.outstanding), l.filter((r) => r.outstanding <= 0), ps.value); };
   if (r.name === 'restore') loadCloudList();
   if (r.name === 'users') loadUsers();
   updateSyncBadges();
@@ -107,60 +108,60 @@ const hasEntryBar = () => can.addKind('receipt') || can.addKind('expense');
 
 const catName = (e) => data.catsById.get(e.catId)?.name || e.catName || '—';
 const methodName = (e) => db.METHODS[e.method] || db.METHODS.cash;
+/** نوع الصرف (سلفة / مقابل عمل / سداد مستحقات) أو نوع الاستلام (سداد سلفة). */
+const purposeName = (e) => (!e.personId ? '' : e.kind === 'expense' ? db.PURPOSES[e.purpose] || '' : e.purpose === 'repay' ? db.RECEIPT_PURPOSES.repay : '');
+const ledgerOf = () => rep.peopleLedger(data.entries, data.people);
 const noTag = (e) => (e.no ? ` <span class="entry-no">#${num(e.no)}</span>` : '');
 const balanceNow = () => rep.balance(data.entries, data.meta.opening);
 
 // ---------------------------------------------------------------- الصفحة الرئيسية
 function vHome() {
   const now = new Date(), t = today(), m = rep.currentRange('month');
-  const s = acct.current();
-  const first = (s?.name || '').trim().split(/\s+/)[0];
-  const greet = now.getHours() < 12 ? 'صباح الخير' : 'مساء الخير';
   const day = rep.summarize(data.entries, t, nextDay(t));
   const month = rep.summarize(data.entries, m.from, m.to);
   const bal = balanceNow();
-  const sub = data.meta.org || 'سندات الاستلام والمصروفات في مكان واحد';
+  const signed = (v, sign) => `<bdi dir="ltr">${v ? sign + ' ' : ''}</bdi>${money(v)}`;
   return `
   <div class="home">
     <header class="home-top">
-      ${syncBadge()}
-      <a class="nav-btn" href="#/settings" aria-label="الإعدادات">${icon('settings', 24)}</a>
+      <span class="brand"><img src="icons/icon-192.png" alt="" width="28" height="28">${APP_NAME}</span>
+      <span class="home-top-end">${syncBadge()}<a class="nav-btn" href="#/settings" aria-label="الإعدادات">${icon('settings', 22)}</a></span>
     </header>
     <section class="home-hero">
-      <img class="home-logo" src="icons/icon-192.png" alt="" width="76" height="76">
-      <p class="home-greet">${greet}${first ? `، ${esc(first)}` : ''} 👋</p>
-      <p class="home-welcome">مرحباً بك في</p>
-      <h1 class="home-title">${APP_NAME}</h1>
-      <p class="home-sub">${esc(sub)}</p>
+      <h1 class="home-title">${esc(data.meta.org || 'الصندوق')}</h1>
       <p class="home-date">${esc(now.toLocaleDateString(`ar-u-ca-gregory-nu-${settings.digits}`, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }))}</p>
     </section>
     ${ledgerBanner()}
 
-    ${can.viewEntries ? `<section class="home-balance ${bal < 0 ? 'neg' : ''}">
-      <span class="home-balance-ic">${icon('wallet', 26)}</span>
-      <span class="grow"><span class="muted sm">رصيد الصندوق الحالي</span><b class="mono">${money(bal)}</b></span>
-    </section>` : ''}
-
-    ${can.reports ? `<section class="home-today">
-      <div class="home-today-head"><span>ملخص اليوم</span><span class="muted xs">${num(day.count)} حركة</span></div>
-      <div class="home-stats">
-        <div><span class="muted xs">مقبوضات اليوم</span><b class="mono tone-success">${money(day.inc)}</b></div>
-        <div><span class="muted xs">مصروفات اليوم</span><b class="mono tone-danger">${money(day.exp)}</b></div>
-        <div><span class="muted xs">صافي الشهر</span><b class="mono ${month.net < 0 ? 'tone-danger' : ''}">${money(month.net)}</b></div>
-      </div>
+    ${can.viewEntries || can.reports ? `<section class="slip" aria-label="رصيد الصندوق">
+      <div class="slip-head"><span>رصيد الصندوق الآن</span><span class="slip-no">${num(day.count)} حركة اليوم</span></div>
+      ${can.viewEntries ? `<b class="slip-amount ${bal < 0 ? 'neg' : ''}">${money(bal)}</b>` : ''}
+      ${can.reports ? `<div class="slip-cut"></div>
+      <div class="slip-stub">
+        <div><span>مقبوض اليوم</span><b class="tone-success">${signed(day.inc, '+')}</b></div>
+        <div><span>مصروف اليوم</span><b class="tone-danger">${signed(day.exp, '−')}</b></div>
+        <div><span>صافي ${esc(rep.label(m, 'month'))}</span><b class="${month.net < 0 ? 'tone-danger' : ''}">${money(month.net)}</b></div>
+      </div>` : ''}
     </section>` : ''}
 
     ${hasEntryBar() ? `<div class="home-actions">${Object.keys(KIND_UI).filter((k) => can.addKind(k)).map((k) =>
-      `<button class="home-action ${k}" data-act="newEntry" data-kind="${k}">${icon(KIND_UI[k].ic, 30)}<b>${KIND_UI[k].title}</b><span class="xs">${k === 'receipt' ? 'مبلغ يدخل الصندوق' : 'مبلغ يخرج من الصندوق'}</span></button>`).join('')}</div>` : ''}
+      `<button class="home-action ${k}" data-act="newEntry" data-kind="${k}"><span class="act-ic">${icon(KIND_UI[k].ic, 22)}</span>
+        <span class="grow"><b>${KIND_UI[k].title}</b><span class="xs">${k === 'receipt' ? 'مبلغ يدخل الصندوق' : 'مبلغ يخرج من الصندوق'}</span></span></button>`).join('')}</div>` : ''}
 
     <nav class="home-tiles" aria-label="الأقسام">
       ${can.moves ? `<a class="home-tile" href="#/moves">
-        <span class="home-tile-ic blue">${icon('list', 30)}</span>
+        <span class="home-tile-ic">${icon('list', 30)}</span>
         <span class="grow"><b>الحركات</b><span class="muted sm">${data.entries.length ? `${num(data.entries.length)} حركة · سندات الاستلام وقيود الصرف` : 'لا توجد حركات بعد'}</span></span>
         ${icon('forward', 18, 'chev')}
       </a>` : ''}
+      ${can.viewEntries ? `<a class="home-tile" href="#/people">
+        <span class="home-tile-ic">${icon('users', 30)}</span>
+        <span class="grow"><b>المديونيات</b><span class="muted sm">${(() => { const owe = ledgerOf().filter((x) => x.outstanding > 0);
+          return owe.length ? `${num(owe.length)} عليهم سلف · المتبقي ${money(owe.reduce((t, x) => t + x.outstanding, 0))}` : `${num(data.people.length)} شخص · لا توجد سلف قائمة`; })()}</span></span>
+        ${icon('forward', 18, 'chev')}
+      </a>` : ''}
       ${can.reports ? `<a class="home-tile" href="#/reports">
-        <span class="home-tile-ic green">${icon('chart', 30)}</span>
+        <span class="home-tile-ic">${icon('chart', 30)}</span>
         <span class="grow"><b>التقارير</b><span class="muted sm">يومية · أسبوعية · شهرية · فترة محددة</span></span>
         ${icon('forward', 18, 'chev')}
       </a>` : ''}
@@ -200,7 +201,7 @@ function renderMoveList() {
   const s = rep.summarize(es, '0000', null);
   const days = new Map();
   for (const e of es) { if (!days.has(e.date)) days.set(e.date, []); days.get(e.date).push(e); }
-  const dayNet = (items) => { const r = rep.summarize(items, '0000', null); return `<b class="mono ${r.net < 0 ? 'tone-danger' : 'tone-success'}">${money(r.net)}</b>`; };
+  const dayNet = (items) => { const r = rep.summarize(items, '0000', null); return `<b class="mono ${r.net < 0 ? 'tone-danger' : ''}">${money(r.net)}</b>`; };
 
   box.innerHTML = `<div class="stats3">
       ${stat('المقبوضات', s.inc, `${num(s.nIn)} سند`, 'tone-success')}
@@ -214,13 +215,140 @@ function renderMoveList() {
       : empty('list', 'لا توجد حركات في هذه الفترة', hasEntryBar() ? 'سجّل سند استلام أو قيد صرف من الأزرار بالأسفل.' : '')}`;
 }
 
+/** حركة مستخدم مضاف تاريخها غير يوم إدخالها الفعلي (لا يحدث من التطبيق نفسه). */
+const dateMismatch = (e) => !!e.by && !!e.createdAt && e.date !== ymd(new Date(e.createdAt));
+
 function moveRow(e) {
   const K = KIND_UI[e.kind] || KIND_UI.receipt;
-  const sub = [e.party, methodName(e), e.note].filter(Boolean).map(esc).join(' · ');
+  const sub = [dateMismatch(e) && 'تاريخ مختلف عن وقت الإدخال', e.party, purposeName(e), methodName(e), e.note].filter(Boolean).map(esc).join(' · ');
   return `<button class="row" data-act="viewEntry" data-id="${e.id}">
     <span class="${K.tone}">${icon(K.ic, 26)}</span>
     <span class="grow"><span class="title">${esc(catName(e))}${noTag(e)}</span>${sub ? `<span class="muted xs">${sub}</span>` : ''}</span>
     <b class="mono ${K.tone}">${money(e.amount)}</b></button>`;
+}
+
+// ---------------------------------------------------------------- المديونيات
+/** صف شخص: المتبقي عليه من السلف، وملخص ما صُرف له. */
+function personRow(r) {
+  const parts = [r.advance && `سلف ${money(r.advance)}`, r.repaid && `سدّد ${money(r.repaid)}`, r.work && `مقابل عمل ${money(r.work)}`, r.dues && `مستحقات ${money(r.dues)}`].filter(Boolean);
+  return `<button class="row" data-act="viewPerson" data-id="${esc(r.person.id)}">
+    <span class="home-tile-ic sm">${icon('users', 20)}</span>
+    <span class="grow"><span class="title">${esc(r.person.name)}</span><span class="muted xs">${parts.length ? parts.join(' · ') : 'لا توجد حركات بعد'}</span></span>
+    ${r.outstanding > 0 ? `<span class="end"><span class="muted xs">المتبقي عليه</span><b class="mono tone-danger">${money(r.outstanding)}</b></span>`
+      : r.advance ? '<span class="muted xs">سدّد كامل السلف</span>' : ''}</button>`;
+}
+
+function vPeople() {
+  const list = ledgerOf().sort((a, b) => b.outstanding - a.outstanding || a.person.name.localeCompare(b.person.name, 'ar'));
+  const owe = list.filter((r) => r.outstanding > 0), rest = list.filter((r) => r.outstanding <= 0);
+  const total = owe.reduce((t, r) => t + r.outstanding, 0);
+  const q = ui.psearch || '';
+  return navBar({ title: 'المديونيات', back: ['#/', 'الرئيسية'],
+    actions: can.manage ? `<button class="nav-btn" data-act="newPerson" aria-label="إضافة شخص">${icon('plus', 24)}</button>` : '' }) + `
+  <div class="page">
+    <div class="kpis">
+      ${kpi('السلف القائمة', money(total), `${num(owe.length)} شخص عليهم سلف`, total ? 'tone-danger' : '')}
+      ${kpi('إجمالي السلف المصروفة', money(list.reduce((t, r) => t + r.advance, 0)), `المسدد ${money(list.reduce((t, r) => t + r.repaid, 0))}`)}
+    </div>
+    ${list.length > 8 ? `<label class="search">${icon('search', 18)}<input id="psearch" type="search" placeholder="بحث بالاسم" value="${esc(q)}" autocomplete="off"></label>` : ''}
+    <div id="peopleList">${peopleListHtml(owe, rest, q)}</div>
+    <p class="foot">السلفة تُسجَّل من «قيد صرف» باختيار الشخص ونوع الصرف «سلفة»، وسدادها من «سند استلام» باسم الشخص مع تحديد «سداد سلفة».</p>
+  </div>`;
+}
+function peopleListHtml(owe, rest, q = '') {
+  const k = db.nameKey(q), f = (rs) => (k ? rs.filter((r) => db.nameKey(r.person.name).includes(k)) : rs);
+  const a = f(owe), b = f(rest);
+  if (!a.length && !b.length) return q ? empty('search', 'لا نتائج', `لا يوجد شخص باسم «${esc(q)}».`)
+    : empty('users', 'لا يوجد أشخاص بعد', can.manage ? 'أضف شخصاً من زر ＋ بالأعلى، أو من «قيد صرف» ← صُرف إلى ← شخص جديد.' : '');
+  return (a.length ? `<div class="sec-head"><span>عليهم سلف (${num(a.length)})</span></div><div class="group">${a.map(personRow).join('')}</div>` : '')
+    + (b.length ? `<div class="sec-head"><span>${a.length ? 'بقية الأشخاص' : 'الأشخاص'} (${num(b.length)})</span></div><div class="group">${b.map(personRow).join('')}</div>` : '');
+}
+
+/** كشف حساب شخص: كل ما صُرف له واستُلم منه، مع رصيد السلفة بعد كل حركة. */
+function personSheet(id) {
+  const r = ledgerOf().find((x) => x.person.id === id);
+  if (!r) return;
+  const p = r.person;
+  const moves = data.entries.filter((e) => e.personId === id).sort((a, b) => a.createdAt - b.createdAt);
+  let bal = 0;
+  const rows = moves.map((e) => {
+    if (e.kind === 'expense' && e.purpose === 'advance') bal += e.amount;
+    if (e.kind === 'receipt' && e.purpose === 'repay') bal -= e.amount;
+    const K = KIND_UI[e.kind];
+    const affects = (e.kind === 'expense' && e.purpose === 'advance') || (e.kind === 'receipt' && e.purpose === 'repay');
+    return `<button class="row" data-entry="${e.id}"><span class="${K.tone}">${icon(K.ic, 22)}</span>
+      <span class="grow"><span class="title">${esc(purposeName(e) || catName(e))}${noTag(e)}</span>
+      <span class="muted xs">${fmtDateTime(e.createdAt)}${affects ? ` · متبقي السلفة ${money(bal)}` : ''}${e.note ? ` · ${esc(e.note)}` : ''}</span></span>
+      <b class="mono ${K.tone}">${money(e.amount)}</b></button>`;
+  }).reverse();
+  sheet(`<div class="form">
+    <div class="sheet-nav"><span></span><b>${esc(p.name)}</b><button type="button" class="nav-btn strong" data-close>تم</button></div>
+    <div class="voucher ${r.outstanding > 0 ? 'expense' : 'receipt'}">
+      <span class="muted sm">المتبقي عليه من السلف</span>
+      <b class="mono ${r.outstanding > 0 ? 'tone-danger' : 'tone-success'}">${money(r.outstanding)}</b>
+      ${p.phone ? `<span class="muted sm" dir="ltr">${esc(p.phone)}</span>` : ''}
+    </div>
+    <div class="group">
+      <div class="row"><span class="grow">إجمالي السلف</span><b class="mono">${money(r.advance)}</b></div>
+      <div class="row"><span class="grow">المسدد من السلف</span><b class="mono tone-success">${money(r.repaid)}</b></div>
+      <div class="row"><span class="grow">مقابل عمل</span><b class="mono">${money(r.work)}</b></div>
+      <div class="row"><span class="grow">سداد مستحقات</span><b class="mono">${money(r.dues)}</b></div>
+      ${r.received ? `<div class="row"><span class="grow">استلامات أخرى منه</span><b class="mono">${money(r.received)}</b></div>` : ''}
+      ${p.note ? `<div class="row"><span class="grow">ملاحظات<span class="muted xs">${esc(p.note)}</span></span></div>` : ''}
+    </div>
+    <div class="sec-head"><span>كشف الحركات (${num(moves.length)})</span></div>
+    <div class="group">${rows.join('') || '<div class="row muted">لا توجد حركات لهذا الشخص.</div>'}</div>
+    ${can.manage && p.createdAt ? `<div class="group">
+      <button type="button" class="row link" data-edit>${icon('edit', 18)}<span class="grow">تعديل بيانات الشخص</span></button>
+      ${moves.length || data.deleted.some((d) => d.personId === id) ? '' : `<button type="button" class="row danger" data-del>${icon('trash', 18)}<span class="grow">حذف الشخص</span></button>`}
+    </div>` : ''}
+  </div>`, (w, close) => {
+    $('[data-close]', w).onclick = close;
+    w.querySelectorAll('[data-entry]').forEach((b) => { b.onclick = () => { const e = data.entries.find((x) => x.id === b.dataset.entry); if (e) entryView(e); }; });
+    const ed = $('[data-edit]', w);
+    if (ed) ed.onclick = () => { close(); personForm(p); };
+    const del = $('[data-del]', w);
+    if (del) del.onclick = async () => {
+      if (!(await confirmBox('حذف الشخص؟', p.name, 'حذف', true))) return;
+      try { await db.deletePerson(id); close(); toast('حُذف الشخص'); } catch (e) { toast(e.message, 'bad'); }
+    };
+  });
+}
+
+/** إضافة شخص أو تعديل بياناته. */
+function personForm(p = null) {
+  sheet(`<form class="form" novalidate>
+    <div class="sheet-nav center-title"><b>${p ? 'تعديل بيانات الشخص' : 'إضافة شخص'}</b></div>
+    <div class="group">
+      <label class="field"><span>الاسم <b class="tone-danger">*</b></span><input name="name" value="${esc(p?.name || '')}" placeholder="الاسم الكامل" autocomplete="off" dir="rtl"></label>
+      <label class="field"><span>الجوال</span><input name="phone" value="${esc(p?.phone || '')}" inputmode="tel" placeholder="اختياري" dir="ltr" autocomplete="off"></label>
+    </div>
+    <div class="group"><label class="field col"><textarea name="note" rows="2" placeholder="ملاحظات (اختياري)">${esc(p?.note || '')}</textarea></label></div>
+    <p class="err" hidden></p>
+    <div class="form-actions">
+      <button type="submit" class="btn primary" data-save>حفظ</button>
+      <button type="button" class="btn" data-close>إلغاء</button>
+    </div></form>`, (w, close) => {
+    const f = $('form', w), err = $('.err', w);
+    $('[data-close]', w).onclick = close;
+    setTimeout(() => f.name.focus(), 300);
+    f.oninput = () => { err.hidden = true; };
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      try { await db.savePerson({ id: p?.id, name: f.name.value, phone: f.phone.value, note: f.note.value }); close(); toast(p ? 'حُفظت التعديلات' : 'أُضيف الشخص', 'ok'); }
+      catch (ex) { err.textContent = ex.message; err.hidden = false; }
+    };
+  });
+}
+
+/** في التقارير: السلف القائمة على الأشخاص (حتى اليوم، بغض النظر عن الفترة). */
+function advancesSection() {
+  const owe = ledgerOf().filter((r) => r.outstanding > 0).sort((a, b) => b.outstanding - a.outstanding);
+  if (!owe.length) return '';
+  const total = owe.reduce((t, r) => t + r.outstanding, 0);
+  return `<div class="sec-head"><span>السلف القائمة على الأشخاص</span><b class="mono tone-danger">${money(total)}</b></div>
+    <div class="group">${owe.map(personRow).join('')}</div>
+    <p class="foot">المتبقي حتى اليوم (سلف مصروفة ناقص ما سُدّد منها). اضغط على الاسم لكشف حسابه.</p>`;
 }
 
 // ---------------------------------------------------------------- التقارير
@@ -234,15 +362,93 @@ function reportRange() {
   }
   let s = rep.periodStart(ui.period);
   s = ui.period === 'week' ? addDays(s, 7 * ui.offset) : addMonths(startOfMonth(s), ui.offset);
-  const r = { from: ymdOf(s), to: ymdOf(rep.periodEnd(ui.period, s)) };
+  const r = { from: ymd(s), to: ymd(rep.periodEnd(ui.period, s)) };
   return { ...r, title: rep.label(r, ui.period), kind: ui.period === 'week' ? 'تقرير أسبوعي' : 'تقرير شهري' };
 }
 
 /** الحركات المحذوفة التي يقع تاريخها أو وقت حذفها داخل الفترة [from, to). */
 function deletedIn(from, to) {
   return (data.deleted || [])
-    .filter((d) => { const at = ymdOf(new Date(d.deletedAt)); return (d.date >= from && d.date < to) || (at >= from && at < to); })
+    .filter((d) => { const at = ymd(new Date(d.deletedAt)); return (d.date >= from && d.date < to) || (at >= from && at < to); })
     .sort((a, b) => b.deletedAt - a.deletedAt);
+}
+
+// ---- نوع التقرير: كل الحركات، أو نوع واحد، أو المديونيات، أو بند واحد ----
+/** حركة مديونية: سلفة صُرفت لشخص، أو سداد سلفة منه. */
+const isDebt = (e) => !!e.personId && ((e.kind === 'expense' && e.purpose === 'advance') || (e.kind === 'receipt' && e.purpose === 'repay'));
+function reportScope() {
+  const t = ui.rtype || 'all';
+  if (t === 'receipt' || t === 'expense') return { key: t, label: t === 'receipt' ? 'سندات الاستلام' : 'قيود الصرف', kind: t, test: (e) => e.kind === t };
+  if (t === 'debts') return { key: t, label: 'المديونيات', test: isDebt };
+  if (t.startsWith('cat:')) {
+    const c = data.catsById.get(t.slice(4));
+    if (c) return { key: t, label: c.name, kind: c.type, cat: c, test: (e) => e.catId === c.id };
+  }
+  ui.rtype = 'all';
+  return { key: 'all', label: '', test: () => true };
+}
+function scopeSelect() {
+  const used = new Set(data.entries.map((e) => e.catId));
+  const opts = (type) => data.cats.filter((c) => c.type === type && (!c.hidden || used.has(c.id)))
+    .map((c) => `<option value="cat:${esc(c.id)}" ${ui.rtype === `cat:${c.id}` ? 'selected' : ''}>${esc(c.name)}</option>`).join('');
+  const o = (v, l) => `<option value="${v}" ${(ui.rtype || 'all') === v ? 'selected' : ''}>${l}</option>`;
+  return `<div class="group"><label class="field"><span>نوع التقرير</span><select data-act="setRtype">
+    ${o('all', 'كل الحركات')}${o('receipt', 'سندات الاستلام')}${o('expense', 'قيود الصرف')}${o('debts', 'المديونيات')}
+    <optgroup label="بنود الاستلام">${opts('receipt')}</optgroup>
+    <optgroup label="بنود الصرف">${opts('expense')}</optgroup></select></label></div>`;
+}
+/** مديونيات الفترة لكل شخص: ما صُرف له سلفاً وما سدّده، والمتبقي عليه حتى اليوم. */
+function debtsByPerson(moves) {
+  const now = new Map(ledgerOf().map((x) => [x.person.id, x.outstanding]));
+  const map = new Map();
+  for (const e of moves) {
+    if (!map.has(e.personId)) map.set(e.personId, { id: e.personId, name: data.peopleById.get(e.personId)?.name || e.party || '—', adv: 0, rep: 0 });
+    const x = map.get(e.personId);
+    if (e.kind === 'expense') x.adv += e.amount; else x.rep += e.amount;
+  }
+  return [...map.values()].map((x) => ({ ...x, now: now.get(x.id) || 0 })).sort((a, b) => b.adv - a.adv);
+}
+/** أرقام التقرير المحدد (غير «كل الحركات»). */
+function scopeKpis(r) {
+  const s = r.scope, fs = r.fsum;
+  if (s.key === 'debts') {
+    const owe = ledgerOf().filter((x) => x.outstanding > 0);
+    return [
+      ['سلف صُرفت', money(fs.exp), `${num(fs.nOut)} قيد صرف`, 'tone-danger'],
+      ['سُدّد من السلف', money(fs.inc), `${num(fs.nIn)} سند استلام`, 'tone-success'],
+      ['صافي مديونية الفترة', money(fs.exp - fs.inc), fs.exp - fs.inc > 0 ? 'زادت المديونيات' : 'نقصت المديونيات', ''],
+      ['المديونيات القائمة اليوم', money(owe.reduce((t, x) => t + x.outstanding, 0)), `${num(owe.length)} شخص`, 'tone-danger'],
+    ];
+  }
+  const isIn = s.kind === 'receipt', total = isIn ? fs.inc : fs.exp, tone = isIn ? 'tone-success' : 'tone-danger';
+  const kindTotal = isIn ? r.sum.inc : r.sum.exp;
+  return [
+    [s.cat ? `إجمالي ${s.label}` : isIn ? 'إجمالي المقبوضات' : 'إجمالي المصروفات', money(total), `${num(fs.count)} ${isIn ? 'سند استلام' : 'قيد صرف'}`, tone],
+    ['متوسط الحركة', money(fs.count ? Math.round(total / fs.count) : 0), fs.count ? `أكبر حركة ${money(Math.max(...r.fmoves.map((e) => e.amount)))}` : '', ''],
+    ...(s.cat ? [['النسبة', `${num(kindTotal ? (total / kindTotal) * 100 : 0, 1)}٪`, `من ${isIn ? 'كل المقبوضات' : 'كل المصروفات'} (${money(kindTotal)})`, '']] : []),
+  ];
+}
+/** محتوى التقرير المحدد: الأرقام، والتوزيع، وكشف الحركات مع المجموع التراكمي. */
+function scopedBody(r) {
+  const s = r.scope;
+  let run = 0;
+  const stmt = r.fmoves.map((e) => {
+    run += s.key === 'debts' ? (e.kind === 'expense' ? e.amount : -e.amount) : e.amount;
+    const K = KIND_UI[e.kind];
+    return `<button class="row" data-act="viewEntry" data-id="${e.id}"><span class="${K.tone}">${icon(K.ic, 22)}</span>
+      <span class="grow"><span class="title">${esc(s.key === 'debts' ? `${e.party} · ${purposeName(e)}` : catName(e))}${noTag(e)}</span>
+      <span class="muted xs">${fmtDate(e.date, { day: 'numeric', month: 'short' })}${s.key !== 'debts' && e.party ? ` · ${esc(e.party)}` : ''}${purposeName(e) && s.key !== 'debts' ? ` · ${esc(purposeName(e))}` : ''} · ${s.key === 'debts' ? 'صافي المديونية' : 'المجموع'} ${money(run)}</span></span>
+      <b class="mono ${K.tone}">${money(e.amount)}</b></button>`;
+  }).join('');
+  const people = s.key === 'debts' ? debtsByPerson(r.fmoves) : [];
+  return `<div class="kpis">${scopeKpis(r).map(([a, b, c, d]) => kpi(a, b, c, d)).join('')}</div>
+    ${s.key === 'receipt' ? catBars('حسب البند', r.inCats, r.sum.inc, 'tone-success') : ''}
+    ${s.key === 'expense' ? catBars('حسب البند', r.outCats, r.sum.exp, 'tone-danger') : ''}
+    ${people.length ? `<div class="sec-head"><span>حسب الشخص</span></div><div class="group">${people.map((x) => `<button class="row" data-act="viewPerson" data-id="${esc(x.id)}">
+      <span class="grow"><span class="title">${esc(x.name)}</span><span class="muted xs">سلف ${money(x.adv)} · سدّد ${money(x.rep)} في الفترة</span></span>
+      <span class="end"><span class="muted xs">المتبقي اليوم</span><b class="mono ${x.now > 0 ? 'tone-danger' : 'tone-success'}">${money(x.now)}</b></span></button>`).join('')}</div>` : ''}
+    <div class="sec-head"><span>كشف الحركات (${num(r.fmoves.length)})</span></div>
+    <div class="group">${stmt || '<div class="row muted">لا توجد حركات في هذه الفترة.</div>'}</div>`;
 }
 
 function reportData() {
@@ -252,10 +458,14 @@ function reportData() {
   const closing = opening + sum.net;
   const moves = data.entries.filter((e) => e.date >= r.from && e.date < r.to)
     .sort((a, b) => a.date.localeCompare(b.date) || a.createdAt - b.createdAt);
-  return { ...r, sum, opening, closing, moves,
+  const scope = reportScope();
+  const fmoves = moves.filter(scope.test);
+  const dels = deletedIn(r.from, r.to);
+  return { ...r, kind: scope.label ? `${r.kind} — ${scope.label}` : r.kind, sum, opening, closing, moves, scope, fmoves,
+    fsum: rep.summarize(fmoves, '0000', null), fdels: dels.filter(scope.test),
     inCats: rep.byCategory(data.entries, 'receipt', data.catsById, r.from, r.to),
     outCats: rep.byCategory(data.entries, 'expense', data.catsById, r.from, r.to),
-    dels: deletedIn(r.from, r.to) };
+    dels };
 }
 
 function catBars(title, list, total, tone) {
@@ -280,36 +490,17 @@ function deletedSection(dels) {
     <p class="foot">الحركات المحذوفة لا تدخل في الإجماليات أعلاه، وتظهر هنا للمراجعة فقط.</p>`;
 }
 
-function vReports() {
-  const r = reportData();
+/** محتوى تقرير «كل الحركات». */
+function allBody(r) {
   const { sum } = r;
   let bal = r.opening;
-  const shifter = ['week', 'month'].includes(ui.period) ? `<div class="period-nav">
-      <button class="nav-btn" data-act="shift" data-val="-1" aria-label="السابق">${icon('back', 20)}<span>السابق</span></button>
-      <b>${esc(r.title)}</b>
-      <button class="nav-btn" data-act="shift" data-val="1" ${ui.offset >= 0 ? 'disabled' : ''} aria-label="التالي"><span>التالي</span>${icon('forward', 20)}</button></div>` : '';
-  return navBar({
-    title: 'التقارير',
-    actions: `<button class="nav-btn" data-act="shareMenu" aria-label="مشاركة">${icon('share', 22)}</button>`,
-  }) + `
-  <div class="page">
-    ${seg('period', [['day', 'يومي'], ['week', 'أسبوعي'], ['month', 'شهري'], ['custom', 'فترة محددة']])}
-    ${ui.period === 'day' ? `<div class="group"><label class="field"><span>اليوم</span><input type="date" data-act="setDay" value="${ui.day}" max="${today()}"></label></div>` : ''}
-    ${ui.period === 'custom' ? `<div class="group">
-      <label class="field"><span>من تاريخ</span><input type="date" data-act="setRange" data-key="from" value="${ui.from}" max="${ui.to}"></label>
-      <label class="field"><span>إلى تاريخ</span><input type="date" data-act="setRange" data-key="to" value="${ui.to}" min="${ui.from}"></label>
-    </div>
-    <div class="chips">${[['week', `آخر ${num(7)} أيام`], ['month', 'هذا الشهر'], ['lastMonth', 'الشهر الماضي'], ['year', 'هذه السنة']]
-      .map(([v, l]) => `<button class="chip" data-act="rangePreset" data-val="${v}">${l}</button>`).join('')}</div>` : ''}
-    ${shifter}
-    <button class="btn wide report-btn share-img" data-act="shareImage">${icon('share', 20)} مشاركة التقرير كصورة</button>
-    <div class="sec-head"><span>${esc(r.title)}</span></div>
-    <div class="kpis">
+  return `    <div class="kpis">
       ${kpi('المقبوضات', money(sum.inc), `${num(sum.nIn)} سند استلام`, 'tone-success')}
       ${kpi('المصروفات', money(sum.exp), `${num(sum.nOut)} قيد صرف`, 'tone-danger')}
       ${kpi('صافي الفترة', money(sum.net), sum.net < 0 ? 'المصروفات أكثر' : 'المقبوضات أكثر', sum.net < 0 ? 'tone-danger' : '')}
       ${kpi('رصيد آخر الفترة', money(r.closing), `رصيد أول الفترة ${money(r.opening)}`, r.closing < 0 ? 'tone-danger' : '')}
     </div>
+    ${advancesSection()}
     ${catBars('المصروفات حسب البند', r.outCats, sum.exp, 'tone-danger')}
     ${catBars('المقبوضات حسب البند', r.inCats, sum.inc, 'tone-success')}
     <div class="sec-head"><span>كشف الحركات (${num(r.moves.length)})</span></div>
@@ -323,8 +514,34 @@ function vReports() {
           <b class="mono ${K.tone}">${money(e.amount)}</b></button>`;
       }).join('')
       + `<div class="row"><span class="grow"><b>رصيد آخر الفترة</b></span><b class="mono">${money(r.closing)}</b></div>`
-      : '<div class="row muted">لا توجد حركات في هذه الفترة.</div>'}</div>
-    ${deletedSection(r.dels)}
+      : '<div class="row muted">لا توجد حركات في هذه الفترة.</div>'}</div>`;
+}
+
+function vReports() {
+  const r = reportData();
+  const shifter = ['week', 'month'].includes(ui.period) ? `<div class="period-nav">
+      <button class="nav-btn" data-act="shift" data-val="-1" aria-label="السابق">${icon('back', 20)}<span>السابق</span></button>
+      <b>${esc(r.title)}</b>
+      <button class="nav-btn" data-act="shift" data-val="1" ${ui.offset >= 0 ? 'disabled' : ''} aria-label="التالي"><span>التالي</span>${icon('forward', 20)}</button></div>` : '';
+  return navBar({
+    title: 'التقارير',
+    actions: `<button class="nav-btn" data-act="shareMenu" aria-label="مشاركة">${icon('share', 22)}</button>`,
+  }) + `
+  <div class="page">
+    ${seg('period', [['day', 'يومي'], ['week', 'أسبوعي'], ['month', 'شهري'], ['custom', 'فترة محددة']])}
+    ${scopeSelect()}
+    ${ui.period === 'day' ? `<div class="group"><label class="field"><span>اليوم</span><input type="date" data-act="setDay" value="${ui.day}" max="${today()}"></label></div>` : ''}
+    ${ui.period === 'custom' ? `<div class="group">
+      <label class="field"><span>من تاريخ</span><input type="date" data-act="setRange" data-key="from" value="${ui.from}" max="${ui.to}"></label>
+      <label class="field"><span>إلى تاريخ</span><input type="date" data-act="setRange" data-key="to" value="${ui.to}" min="${ui.from}"></label>
+    </div>
+    <div class="chips">${[['week', `آخر ${num(7)} أيام`], ['month', 'هذا الشهر'], ['lastMonth', 'الشهر الماضي'], ['year', 'هذه السنة']]
+      .map(([v, l]) => `<button class="chip" data-act="rangePreset" data-val="${v}">${l}</button>`).join('')}</div>` : ''}
+    ${shifter}
+    <button class="btn wide report-btn share-img" data-act="shareImage">${icon('share', 20)} مشاركة التقرير كصورة</button>
+    <div class="sec-head"><span>${esc(r.title)}</span></div>
+    ${r.scope.key !== 'all' ? scopedBody(r) : allBody(r)}
+    ${deletedSection(r.fdels)}
   </div>`;
 }
 const kpi = (label, value, sub = '', tone = '') => `<div class="stat"><span class="muted sm">${label}</span><b class="mono big ${tone}">${value}</b>
@@ -338,6 +555,7 @@ function reportImageModel() {
   const cap = (rows) => ({ rows: rows.slice(0, MAX), more: rows.length > MAX ? `و ${num(rows.length - MAX)} أخرى…` : '' });
   const catRows = (list, total) => list.map((c) => ({ title: c.name, sub: `${num(c.count)} حركة · ${num(total ? (c.amount / total) * 100 : 0, 1)}٪`, value: money(c.amount) }));
   const sections = [];
+  if (r.scope.key !== 'all') return scopedImageModel(r, cap);
   if (r.outCats.length) sections.push({ title: 'المصروفات حسب البند', total: money(sum.exp), tone: 'bad', ...cap(catRows(r.outCats, sum.exp)) });
   if (r.inCats.length) sections.push({ title: 'المقبوضات حسب البند', total: money(sum.inc), ...cap(catRows(r.inCats, sum.inc)) });
   let bal = r.opening;
@@ -367,12 +585,42 @@ function reportImageModel() {
       sections,
       footer: `${APP_NAME} · أُنشئ ${fmtDateTime(Date.now())}`,
     },
-    file: `AbuSaad-${r.from}_${ymdOf(addDays(parseYmd(r.to), -1))}.png`,
+    file: `SAAD-${r.from}_${ymd(addDays(parseYmd(r.to), -1))}.png`,
+  };
+}
+
+/** صورة التقرير المحدد (نوع واحد، المديونيات، أو بند واحد). */
+function scopedImageModel(r, cap) {
+  const s = r.scope, sections = [];
+  const catRows = (list, total) => list.map((c) => ({ title: c.name, sub: `${num(c.count)} حركة · ${num(total ? (c.amount / total) * 100 : 0, 1)}٪`, value: money(c.amount) }));
+  if (s.key === 'receipt' && r.inCats.length) sections.push({ title: 'حسب البند', total: money(r.sum.inc), ...cap(catRows(r.inCats, r.sum.inc)) });
+  if (s.key === 'expense' && r.outCats.length) sections.push({ title: 'حسب البند', total: money(r.sum.exp), tone: 'bad', ...cap(catRows(r.outCats, r.sum.exp)) });
+  if (s.key === 'debts') {
+    const ppl = debtsByPerson(r.fmoves);
+    if (ppl.length) sections.push({ title: 'حسب الشخص', ...cap(ppl.map((x) => ({ title: x.name, sub: `سلف ${money(x.adv)} · سدّد ${money(x.rep)} · المتبقي اليوم ${money(x.now)}`, value: money(x.adv - x.rep) }))) });
+  }
+  let run = 0;
+  sections.push({ title: `كشف الحركات (${num(r.fmoves.length)})`, ...cap(r.fmoves.map((e) => {
+    run += s.key === 'debts' ? (e.kind === 'expense' ? e.amount : -e.amount) : e.amount;
+    return { tone: e.kind === 'expense' ? 'out' : 'in', value: `${e.kind === 'expense' ? '−' : '+'} ${money(e.amount)}`,
+      title: `${e.kind === 'expense' ? 'صرف' : 'استلام'}${e.no ? ` #${num(e.no)}` : ''} · ${s.key === 'debts' ? `${e.party} · ${purposeName(e)}` : catName(e)}`,
+      sub: `${fmtDate(e.date, { day: 'numeric', month: 'short' })}${s.key !== 'debts' && e.party ? ` · ${e.party}` : ''} · ${s.key === 'debts' ? 'صافي المديونية' : 'المجموع'} ${money(run)}` };
+  })) });
+  if (r.fdels.length) sections.push({ title: `حركات محذوفة (${num(r.fdels.length)})`, tone: 'bad', foot: 'الحركات المحذوفة لا تدخل في الإجماليات.',
+    ...cap(r.fdels.map((d) => ({ strike: true, value: money(d.amount), title: `${d.kind === 'expense' ? 'صرف' : 'استلام'}${d.no ? ` #${num(d.no)}` : ''} · ${catName(d)}`,
+      sub: `حُذف ${fmtDateTime(d.deletedAt)}` }))) });
+  const tones = { 'tone-success': 'ok', 'tone-danger': 'bad' };
+  return {
+    model: { brand: APP_NAME, title: r.kind, subtitle: data.meta.org || APP_NAME, period: r.title,
+      kpis: scopeKpis(r).map(([label, value, note, tone]) => ({ label, value, note, tone: tones[tone] || '' })),
+      chart: null, sections, footer: `${APP_NAME} · أُنشئ ${fmtDateTime(Date.now())}` },
+    file: `SAAD-${r.from}_${ymd(addDays(parseYmd(r.to), -1))}.png`,
   };
 }
 
 /** معاينة الصورة ثم مشاركتها (واتساب، الصور، البريد…) أو حفظها. */
 async function shareReportImage() {
+  await document.fonts?.ready;   // الصورة تُرسم بخط IBM Plex بعد تحميله
   const { renderReport, canvasToFile } = await import('./report-image.js');
   const { model, file: name } = reportImageModel();
   const { url, file } = canvasToFile(renderReport(model), name);
@@ -406,7 +654,7 @@ function rangePreset(v) {
     lastMonth: [d(y, m - 1, 1), d(y, m, 0)],
     year: [d(y, 0, 1), now],
   }[v];
-  if (r) [ui.from, ui.to] = r.map(ymdOf);
+  if (r) [ui.from, ui.to] = r.map(ymd);
 }
 
 // ---------------------------------------------------------------- الإعدادات
@@ -442,6 +690,7 @@ function vSettings() {
     <div class="group">
       <button class="row" data-act="editOrg">${icon('wallet', 18)}<span class="grow">اسم الجهة / المنشأة<span class="muted xs">يظهر في الرئيسية وفي التقارير</span></span><span class="muted">${esc(data.meta.org || 'غير محدد')}</span></button>
       <button class="row" data-act="editOpening">${icon('cash', 18)}<span class="grow">الرصيد الافتتاحي<span class="muted xs">المبلغ الموجود في الصندوق قبل أول حركة</span></span><b class="mono">${money(data.meta.opening)}</b></button>
+      <a class="row link" href="#/people">${icon('users', 18)}<span class="grow">الأشخاص<span class="muted xs">من يُصرف لهم: سلفة، مقابل عمل، سداد مستحقات</span></span><span class="muted">${num(data.people.length)}</span>${icon('forward', 16, 'chev')}</a>
       <a class="row link" href="#/cats">${icon('tag', 18)}<span class="grow">بنود الاستلام والصرف<span class="muted xs">${num(visibleCats)} بنداً ظاهراً</span></span>${icon('forward', 16, 'chev')}</a>
     </div>` : ''}
     ${ledgersSection()}
@@ -452,7 +701,7 @@ function vSettings() {
 
     <div class="sec-head"><span>قفل التطبيق</span></div>
     <div class="group">${pin.enabled() ? `
-      <div class="row">${icon('lock', 18)}<span class="grow">رمز PIN مفعّل</span><span class="tone-success">✓</span></div>
+      <div class="row">${icon('lock', 18)}<span class="grow">رمز PIN مفعّل</span><span class="tone-success">${icon('circle-check', 18)}</span></div>
       <button class="row link" data-act="pinChange">${icon('edit', 18)}<span class="grow">تغيير الرمز</span></button>
       <button class="row danger" data-act="pinDisable">${icon('trash', 18)}<span class="grow">إيقاف الرمز</span></button>` : `
       <button class="row link" data-act="pinCreate">${icon('lock', 18)}<span class="grow">إنشاء رمز PIN</span>${icon('forward', 16, 'chev')}</button>`}
@@ -561,7 +810,7 @@ function ledgersSection() {
   const list = cloud.sharedCached(), cur = shared();
   if (!list.length && !cur) return '';
   const row = (id, title, sub, on) => `<button class="row" data-act="switchLedger" data-id="${esc(id)}">${icon(id ? 'users' : 'user', 18)}
-    <span class="grow">${title}<span class="muted xs">${sub}</span></span>${on ? '<span class="tone-success">✓</span>' : ''}</button>`;
+    <span class="grow">${title}<span class="muted xs">${sub}</span></span>${on ? `<span class="tone-success">${icon('circle-check', 18)}</span>` : ''}</button>`;
   const items = [row('', 'صندوقي', 'أنا المالك', !cur),
     ...list.map((x) => row(x.id, `صندوق ${esc(x.ownerName || x.ownerEmail)}`, `<span dir="ltr">${esc(x.ownerEmail)}</span>${cur?.id === x.id ? ` · ${esc(ledgerCaps(cur))}` : ''}`, cur?.id === x.id))];
   if (cur && !list.some((x) => x.id === cur.id)) items.push(row(cur.id, `صندوق ${esc(cur.ownerName || cur.ownerEmail)}`, esc(ledgerCaps(cur)), true));
@@ -610,13 +859,10 @@ async function loadUsers() {
 }
 const cloudErrorText = (e) => (e.code === 'auth' ? 'انتهت جلسة Google — سجّل الخروج ثم الدخول مرة أخرى.' : e.message);
 
-const DAY_OPTS = [[0, 'لا'], [1, 'يوم واحد'], [2, 'يومان'], [3, '3 أيام'], [7, 'أسبوع'], [30, 'شهر'], [-1, 'أي تاريخ']];
 const LIMIT_OPTS = [[1, '1'], [3, '3'], [5, '5'], [10, '10'], [20, '20'], [50, '50'], [-1, 'مفتوح']];
-const dayText = (n, word) => (n < 0 ? `أي تاريخ ${word}` : n === 0 ? '' : `${DAY_OPTS.find(([v]) => v === n)?.[1] || `${num(n)} أيام`} ${word}`);
 /** وصف مختصر لحدود الإدخال (التاريخ والعدد). */
 function limitsText(p) {
-  const dates = [dayText(p.back, 'قبل'), dayText(p.fwd, 'بعد')].filter(Boolean).join(' و') || 'اليوم فقط';
-  return `${dates} · ${p.limit < 0 ? 'بلا حد يومي' : `حد ${num(p.limit)} يومياً`}`;
+  return `${p.limit < 0 ? 'بلا حد يومي' : `حد ${num(p.limit)} يومياً`}`;
 }
 const CAP_ORDER = ['view', 'receipt', 'expense', 'reports'];
 const capsBox = (p) => {
@@ -630,13 +876,11 @@ const capsBox = (p) => {
 };
 const limitsBox = (p) => `
   <div class="perm-box" data-perms>
-    <div class="sec-head"><span>حدود الإدخال: التاريخ والعدد</span></div>
+    <div class="sec-head"><span>حدود الإدخال</span></div>
     <div class="group">
-      <label class="field"><span>أيام قبل اليوم</span><select name="back">${DAY_OPTS.map(([v, l]) => `<option value="${v}" ${p.back === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
-      <label class="field"><span>أيام بعد اليوم</span><select name="fwd">${DAY_OPTS.map(([v, l]) => `<option value="${v}" ${p.fwd === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
       <label class="field"><span>الحد اليومي</span><select name="limit">${LIMIT_OPTS.map(([v, l]) => `<option value="${v}" ${p.limit === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
     </div>
-    <p class="foot">اليوم مسموح دائماً. الحد اليومي لكل نوع على حدة (سندات استلام / قيود صرف) لهذا المستخدم. أنت كمالك بلا حدود.</p>
+    <p class="foot">كل سند وقيد يُسجَّل بتاريخ ووقت إدخاله. الحد اليومي لكل نوع على حدة (سندات استلام / قيود صرف) لهذا المستخدم. أنت كمالك بلا حدود.</p>
   </div>`;
 
 /** إضافة مستخدم (email فارغ) أو تعديل صلاحياته/إزالته. */
@@ -680,7 +924,7 @@ function userForm(email = '') {
     const readPerms = () => {
       const on = new Set(caps().filter((x) => x.checked).map((x) => x.value));
       return { view: on.has('view'), reports: on.has('reports'), kinds: ['receipt', 'expense'].filter((k) => on.has(k)),
-        back: Number(f.back.value), fwd: Number(f.fwd.value), limit: Number(f.limit.value) };
+        limit: Number(f.limit.value) };
     };
     f.oninput = () => { err.hidden = true; };
     f.onsubmit = async (e) => {
@@ -692,7 +936,7 @@ function userForm(email = '') {
       if (!perms.view && !perms.reports && !perms.kinds.length) return fail('اختر صلاحية واحدة على الأقل.');
       const text = acct.capsText(perms) + (perms.kinds.length ? `\n${limitsText(perms)}` : '');
       if (!editing && !(await confirmBox('إضافة مستخدم؟', `${mail}\nالصلاحيات: ${text}\n\nسيرى بيانات صندوقك عند دخوله بهذا البريد.`, 'إضافة'))) return;
-      run(mail, perms, editing ? 'حُدّثت الصلاحيات' : 'أُضيف المستخدم ✓');
+      run(mail, perms, editing ? 'حُدّثت الصلاحيات' : 'أُضيف المستخدم');
     };
     const rm = $('[data-remove]', w);
     if (rm) rm.onclick = async () => {
@@ -796,7 +1040,7 @@ async function sendForm() {
       try {
         const snap = await db.makeSnapshot();
         await cloud.sendBackup(mail, JSON.stringify(snap), { entries: n });
-        close(); toast('أُرسلت النسخة ✓', 'ok');
+        close(); toast('أُرسلت النسخة', 'ok');
       } catch (x) { fail(cloudErrorText(x)); }
     };
     setTimeout(() => f.email.focus(), 300);
@@ -867,179 +1111,141 @@ export function toast(msg, tone = '') {
 }
 
 /**
- * تقويم خاص (بدل منتقي iOS الذي لا يُعطّل الأيام الفائتة):
- * الأيام خارج [min, max] رمادية ولا يمكن الضغط عليها. يكتب القيمة في الحقل المخفي input.
- */
-function mountCalendar(box, input, min, max = '9999-12-31') {
-  const parse = (s) => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
-  let cur = parse(input.value); cur.setDate(1);
-  const minMonth = parse(min); minMonth.setDate(1);
-  const maxMonth = parse(max.slice(0, 4) === '9999' ? '9999-12-01' : max); maxMonth.setDate(1);
-  const now = today();
-  const loc = `ar-u-ca-gregory-nu-${settings.digits}`;
-  const days = [...Array(7)].map((_, i) => new Date(2024, 0, 7 + ((settings.weekStart + i) % 7)).toLocaleDateString(loc, { weekday: 'narrow' }));
-  const draw = () => {
-    const y = cur.getFullYear(), m = cur.getMonth();
-    const lead = (new Date(y, m, 1).getDay() - settings.weekStart + 7) % 7;
-    const count = new Date(y, m + 1, 0).getDate();
-    const cells = [...Array(lead)].map(() => '<span></span>');
-    for (let d = 1; d <= count; d++) {
-      const v = ymdOf(new Date(y, m, d));
-      const off = v < min || v > max;
-      cells.push(`<button type="button" class="cal-day${v === input.value ? ' on' : ''}${v === now ? ' today' : ''}" data-day="${v}" ${off ? 'disabled aria-disabled="true"' : ''}>${num(d)}</button>`);
-    }
-    box.innerHTML = `<div class="cal-head">
-        <button type="button" class="nav-btn" data-m="-1" ${cur <= minMonth ? 'disabled' : ''} aria-label="الشهر السابق">›</button>
-        <b>${cur.toLocaleDateString(loc, { month: 'long', year: 'numeric' })}</b>
-        <button type="button" class="nav-btn" data-m="1" ${cur >= maxMonth ? 'disabled' : ''} aria-label="الشهر التالي">‹</button></div>
-      <div class="cal-grid">${days.map((d) => `<span class="cal-wd">${d}</span>`).join('')}${cells.join('')}</div>`;
-  };
-  box.onclick = (e) => {
-    const b = e.target.closest('button');
-    if (!b || b.disabled) return;
-    if (b.dataset.m) { cur = new Date(cur.getFullYear(), cur.getMonth() + Number(b.dataset.m), 1); draw(); return; }
-    if (b.dataset.day && b.dataset.day >= min && b.dataset.day <= max) { input.value = b.dataset.day; input.dispatchEvent(new Event('change', { bubbles: true })); draw(); }
-  };
-  draw();
-}
-
-/**
- * حركة جديدة، ولا تُعدَّل بعد الحفظ:
- *  - kind = 'receipt' سند استلام: مبلغ يدخل الصندوق (البند، استلمنا من، طريقة الدفع).
- *  - kind = 'expense' قيد صرف: مبلغ يخرج من الصندوق (البند، صُرف إلى، طريقة الدفع).
- * يمكن إدخال أكثر من مبلغ، وكل مبلغ يُحفظ حركة مستقلة بنفس البيانات.
+ * حركة جديدة، ولا تُعدَّل بعد الحفظ. التاريخ والوقت = لحظة الإدخال، ولا يُغيَّران.
+ *  - kind = 'receipt' سند استلام: مبلغ يدخل الصندوق (البند، استلمنا من [اختياري]، طريقة الدفع).
+ *    إذا كان «استلمنا من» شخصاً من القائمة يمكن تسجيل المبلغ سداداً لسلفته.
+ *  - kind = 'expense' قيد صرف: مبلغ يخرج من الصندوق (البند، صُرف إلى [شخص من القائمة] ونوع الصرف).
  */
 function entryForm(kind = 'receipt') {
   const K = KIND_UI[kind];
   if (!can.addKind(kind)) { toast('ليست لديك صلاحية لهذا الإدخال', 'bad'); return; }
-  const { min, max, now } = db.entryDateRange();
   const limit = db.dailyLimit();
   const me = acct.current()?.email || '';
   const cats = data.cats.filter((c) => c.type === kind && !c.hidden);
   if (!cats.length) { toast('لا توجد بنود ظاهرة لهذا النوع. أضف بنداً من الإعدادات ← البنود.', 'bad'); return; }
   const recent = data.entries.filter((e) => e.kind === kind).sort((a, b) => b.createdAt - a.createdAt);
-  const parties = [...new Set(recent.map((e) => e.party).filter(Boolean))].slice(0, 60);
   const lastMethod = recent[0]?.method || 'cash';
+  const ledger = new Map(ledgerOf().map((r) => [r.person.id, r]));
+  const owes = (id) => ledger.get(id)?.outstanding || 0;
+  const people = data.people;
+  const personField = kind === 'expense'
+    ? `<label class="field"><span>صُرف إلى</span><select name="person">
+        <option value="">— بدون —</option>${people.map((p) => `<option value="${esc(p.id)}">${esc(p.name)}${owes(p.id) > 0 ? ` (عليه ${money(owes(p.id))})` : ''}</option>`).join('')}
+        ${can.manage ? '<option value="__new">＋ شخص جديد…</option>' : ''}</select></label>
+      <label class="field" data-new-person hidden><span>اسم الشخص <b class="tone-danger">*</b></span><input name="newName" placeholder="الاسم الكامل" autocomplete="off" dir="rtl"></label>
+      <label class="field" data-purpose hidden><span>نوع الصرف <b class="tone-danger">*</b></span><select name="purpose">
+        <option value="">اختر…</option>${Object.entries(db.PURPOSES).map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select></label>`
+    : `<label class="field"><span>استلمنا من</span><input name="party" list="partyList" placeholder="اختياري" autocomplete="off" dir="rtl"></label>
+      <datalist id="partyList">${[...new Set([...people.map((p) => p.name), ...recent.map((e) => e.party).filter(Boolean)])].slice(0, 80)
+        .map((p) => `<option value="${esc(p)}"></option>`).join('')}</datalist>
+      <label class="row radio" data-repay hidden><input type="checkbox" name="repay"><span class="grow">سداد سلفة<span class="muted xs" data-repay-note></span></span></label>`;
   sheet(`<form class="form" novalidate>
     <div class="sheet-nav center-title"><b class="${K.tone}">${icon(K.ic, 20)} ${K.title}</b></div>
     <div class="group">
-      <button type="button" class="row" data-cal-toggle><span class="grow">التاريخ</span><b class="tone-accent" data-cal-label>${fmtDate(now)}</b></button>
-      <div class="cal" data-cal hidden></div>
-      <input name="date" type="hidden" value="${now}">
+      <div class="row"><span class="grow">التاريخ والوقت</span><b class="tone-accent" data-now>${fmtDateTime(Date.now())}</b></div>
     </div>
-    <div class="day-note" data-date-note hidden></div>
     <div class="day-note" data-day-note hidden></div>
     <div class="sec-head"><span>التفاصيل</span></div>
     <div class="group">
       <label class="field"><span>البند <b class="tone-danger">*</b></span><select name="cat">
         <option value="">اختر البند…</option>${cats.map((c) => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')}</select></label>
-      <label class="field"><span>${K.party}${kind === 'receipt' ? ' <b class="tone-danger">*</b>' : ''}</span><input name="party" list="partyList" placeholder="${K.partyPh}" autocomplete="off" dir="rtl"></label>
-      <datalist id="partyList">${parties.map((p) => `<option value="${esc(p)}"></option>`).join('')}</datalist>
+      ${personField}
       <label class="field"><span>طريقة الدفع</span><select name="method">${Object.entries(db.METHODS).map(([v, l]) => `<option value="${v}" ${v === lastMethod ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
     </div>
+    <div class="day-note" data-owe-note hidden></div>
     <div class="sec-head"><span>المبلغ</span></div>
-    <div class="group" data-values></div>
-    <button type="button" class="btn add-value" data-add>${icon('plus', 18)} إضافة مبلغ آخر</button>
-    <p class="foot">كل مبلغ يُحفظ ${kind === 'receipt' ? 'سنداً مستقلاً' : 'قيداً مستقلاً'} برقمه الخاص، بنفس البند والتاريخ والملاحظة.</p>
+    <div class="group"><label class="field"><span>المبلغ (ريال) <b class="tone-danger">*</b></span><input name="amount" inputmode="decimal" placeholder="أكبر من 0" autocomplete="off"></label></div>
     <div class="sec-head"><span>ملاحظات / البيان</span></div>
     <div class="group"><label class="field col"><textarea name="note" rows="2" placeholder="اختياري"></textarea></label></div>
-    <p class="foot">${icon('lock', 14)} بعد الحفظ لا يمكن تعديل ${K.unit}، ويمكن حذفه فقط. التاريخ المسموح: ${esc(db.dateRuleText())}.${Number.isFinite(limit) ? ` الحد ${num(limit)} ${K.many} لك في اليوم.` : ''}</p>
+    <p class="foot">${icon('lock', 14)} يُسجَّل ${K.unit} بتاريخ ووقت الإدخال تلقائياً، وبعد الحفظ لا يمكن تعديله، ويمكن حذفه فقط.${Number.isFinite(limit) ? ` الحد ${num(limit)} ${K.many} لك في اليوم.` : ''}</p>
     <p class="err" hidden></p>
     <div class="form-actions">
       <button type="submit" class="btn ${K.btn}" data-save>${K.save}</button>
       <button type="button" class="btn" data-close>إلغاء</button>
     </div></form>`, (w, close) => {
-    const f = $('form', w), err = $('.err', w), note = $('[data-day-note]', w), dateNote = $('[data-date-note]', w), save = $('[data-save]', w);
+    const f = $('form', w), err = $('.err', w), note = $('[data-day-note]', w), oweNote = $('[data-owe-note]', w), save = $('[data-save]', w);
     $('[data-close]', w).onclick = close;
-    const cal = $('[data-cal]', w);
-    mountCalendar(cal, f.date, min, max);
-    $('[data-cal-toggle]', w).onclick = () => { cal.hidden = !cal.hidden; };
-    const vals = $('[data-values]', w), addBtn = $('[data-add]', w);
-    const inputs = () => [...vals.querySelectorAll('input[data-value]')];
-    const mineToday = () => data.entries.filter((e) => e.date === f.date.value && e.kind === kind && e.by === me).length;
-    const remaining = () => limit - mineToday();
-    const renumber = () => {
-      const rows = [...vals.children], many = rows.length > 1;
-      rows.forEach((r, i) => { r.querySelector('[data-label]').innerHTML = `المبلغ (ريال)${many ? ` ${num(i + 1)}` : ''} <b class="tone-danger">*</b>`; });
-      addBtn.disabled = rows.length >= remaining();
-      save.textContent = many ? `حفظ ${countOf(rows.length, kind)}` : K.save;
-    };
-    const addRow = (focus = true) => {
-      const row = document.createElement('div');
-      row.className = 'field value-row';
-      row.innerHTML = `<span data-label></span><input data-value inputmode="decimal" placeholder="أكبر من 0" autocomplete="off">
-        ${vals.children.length ? `<button type="button" class="nav-btn" data-remove aria-label="حذف السطر">${icon('x', 18)}</button>` : ''}`;
-      vals.append(row);
-      row.querySelector('[data-remove]')?.addEventListener('click', () => { row.remove(); renumber(); err.hidden = true; });
-      renumber();
-      if (focus) row.querySelector('input').focus();
-    };
-    addBtn.onclick = () => { if (vals.children.length < remaining()) addRow(); };
-    // تنبيه إذا لم يكن التاريخ اليوم
-    const refreshDate = () => {
-      const v = f.date.value, other = v !== now;
-      const days = Math.round((parseYmd(v) - parseYmd(now)) / 864e5);
-      const nd = (n) => (n === 2 ? 'يومين' : n <= 10 ? `${num(n)} أيام` : `${num(n)} يوماً`);
-      const rel = days === -1 ? 'أمس' : days === 1 ? 'غداً' : days < 0 ? `قبل ${nd(-days)}` : `بعد ${nd(days)}`;
-      dateNote.hidden = !other;
-      dateNote.innerHTML = !other ? '' : `${icon('alert', 18)}<span><b>تنبيه:</b> التاريخ <b>${rel}</b> (${esc(fmtDate(v))})، وليس اليوم. تأكد من التاريخ قبل الحفظ.</span>`;
-    };
-    // الحد اليومي (للمستخدم المضاف)
-    const refreshDay = () => {
-      if (!Number.isFinite(limit)) { note.hidden = true; return; }
+    // الوقت المعروض يتحدّث كل ثانية حتى الحفظ.
+    const clock = setInterval(() => { if (!w.isConnected) { clearInterval(clock); return; } $('[data-now]', w).textContent = fmtDateTime(Date.now()); }, 1000);
+    const mineToday = () => data.entries.filter((e) => e.date === today() && e.kind === kind && e.by === me).length;
+    if (Number.isFinite(limit)) {
       const n = mineToday(), full = n >= limit;
       note.hidden = !n;
       note.className = `day-note ${full ? 'full' : ''}`;
-      note.innerHTML = !n ? '' : full
-        ? `${icon('alert', 18)}<span><b>وصلت للحد اليومي:</b> ${num(limit)} ${K.many} في ${esc(fmtDate(f.date.value))}. اختر يوماً آخر.</span>`
-        : `${icon('alert', 18)}<span>سجّلت ${num(n)} من ${num(limit)} ${K.many} في هذا اليوم.</span>`;
+      note.innerHTML = !n ? '' : full ? `${icon('alert', 18)}<span><b>وصلت للحد اليومي:</b> ${num(limit)} ${K.many} اليوم.</span>`
+        : `${icon('alert', 18)}<span>سجّلت اليوم ${num(n)} من ${num(limit)} ${K.many}.</span>`;
       save.disabled = full;
-      if (vals.children.length) renumber();
+    }
+    const showOwe = (pid) => {
+      const o = pid ? owes(pid) : 0;
+      oweNote.hidden = !(o > 0);
+      oweNote.innerHTML = o > 0 ? `${icon('alert', 18)}<span>على ${esc(data.peopleById.get(pid)?.name || '')} سلفة متبقية: <b class="mono">${money(o)}</b></span>` : '';
     };
-    addRow(false);
-    refreshDate(); refreshDay();
-    f.date.addEventListener('change', () => { $('[data-cal-label]', w).textContent = fmtDate(f.date.value); cal.hidden = true; err.hidden = true; refreshDate(); refreshDay(); });
+    // الربط بشخص من القائمة
+    const matchPerson = () => { const k = db.nameKey(f.party.value); return k ? people.find((p) => db.nameKey(p.name) === k) : null; };
+    if (kind === 'expense') {
+      const newBox = $('[data-new-person]', w), purBox = $('[data-purpose]', w);
+      f.person.onchange = () => {
+        const v = f.person.value;
+        newBox.hidden = v !== '__new'; purBox.hidden = !v;
+        if (v === '__new') setTimeout(() => f.newName.focus(), 50);
+        showOwe(v && v !== '__new' ? v : '');
+        err.hidden = true;
+      };
+    } else {
+      const box = $('[data-repay]', w), rn = $('[data-repay-note]', w);
+      const refresh = () => {
+        const p = matchPerson(), o = p ? owes(p.id) : 0;
+        box.hidden = !(o > 0);
+        if (o > 0) { rn.textContent = `المتبقي على ${p.name}: ${money(o)}`; if (f.cat.value === 'r-advance') f.repay.checked = true; }
+        else f.repay.checked = false;
+      };
+      f.party.addEventListener('input', refresh);
+      f.party.addEventListener('change', refresh);
+      f.cat.addEventListener('change', refresh);
+    }
     setTimeout(() => f.cat.focus(), 300);
     f.oninput = () => { err.hidden = true; };
     f.onsubmit = async (e) => {
       e.preventDefault();
       const fail = (m, field) => { err.textContent = m; err.hidden = false; field?.focus(); };
-      const text = f.note.value.trim(), party = f.party.value.replace(/\s+/g, ' ').trim(), catId = f.cat.value, method = f.method.value;
-      if (!f.date.value) return fail('اختر التاريخ');
-      if (f.date.value < min || f.date.value > max) { f.date.value = now; refreshDate(); refreshDay(); return fail(`التاريخ المسموح لك: ${db.dateRuleText()}.`); }
+      const text = f.note.value.trim(), catId = f.cat.value, method = f.method.value;
       if (!catId) return fail('اختر البند.', f.cat);
-      if (kind === 'receipt' && !party) return fail('اكتب اسم من استلمنا منه.', f.party);
-      const many = inputs().length > 1;
-      const values = [];
-      for (const [i, inp] of inputs().entries()) {
-        const where = many ? ` (السطر ${num(i + 1)})` : '';
-        if (!inp.value.trim()) return fail(`أدخل المبلغ${where}، أو احذف السطر.`, inp);
-        const v = parseNumber(inp.value);
-        if (v == null || !Number.isFinite(v) || v <= 0) return fail(`المبلغ يجب أن يكون أكبر من صفر${where}.`, inp);
-        if (v > 1e10) return fail(`المبلغ كبير جداً${where}.`, inp);
-        values.push(v);
-      }
-      if (values.length > remaining()) { refreshDay(); return fail(`المتبقي لك اليوم ${num(Math.max(0, remaining()))} فقط (الحد ${num(limit)}). احذف بعض الأسطر.`); }
-      // حماية من التكرار: نفس المبلغ والبند والتاريخ مسجل من قبل
-      const dup = values.filter((v) => data.entries.some((x) => x.kind === kind && x.date === f.date.value && x.catId === catId && x.amount === toMinor(v)));
-      if (dup.length && !(await confirmBox('يوجد مثلها مسجل', `في ${fmtDate(f.date.value)} يوجد ${K.title} بنفس البند والمبلغ (${dup.map((v) => money(toMinor(v))).join('، ')}). هل تريد الحفظ مرة أخرى؟`, 'نعم، احفظ'))) return;
-      save.disabled = true; addBtn.disabled = true;
-      let saved = 0;
-      const nos = [];
-      try {
-        for (const v of values) {
-          nos.push(await db.addEntry({ kind, date: f.date.value, amount: v, catId, party, method, note: text, by: me }));
-          saved++;
-          inputs()[0].closest('.value-row').remove();   // ما حُفظ يُزال حتى لا يتكرر عند إعادة المحاولة
+      let party = '', personId = '', purpose = '', newName = '';
+      if (kind === 'expense') {
+        personId = f.person.value;
+        if (personId) {
+          purpose = f.purpose.value;
+          if (personId === '__new') {
+            newName = f.newName.value.replace(/\s+/g, ' ').trim();
+            if (!newName) return fail('اكتب اسم الشخص الجديد.', f.newName);
+            const same = people.find((p) => db.nameKey(p.name) === db.nameKey(newName));
+            if (same) { f.person.value = same.id; f.person.onchange(); return fail(`«${same.name}» موجود في القائمة، واخترناه لك. تأكد ثم احفظ.`); }
+          }
+          if (!purpose) return fail('اختر نوع الصرف: سلفة أو مقابل عمل أو سداد مستحقات.', f.purpose);
         }
-      } catch (ex) {
-        if (!vals.children.length) addRow(false);
-        else vals.firstElementChild.querySelector('[data-remove]')?.remove();
-        save.disabled = false; renumber();
-        return fail((saved ? `حُفظ ${num(saved)}، وتعذّر الباقي: ` : '') + ex.message);
+      } else {
+        party = f.party.value.replace(/\s+/g, ' ').trim();
+        const p = matchPerson();
+        if (p) { personId = p.id; purpose = f.repay.checked ? 'repay' : 'other'; }
       }
-      close();
-      toast(saved > 1 ? `حُفظ ${countOf(saved, kind)} (رقم ${num(nos[0])}–${num(nos[nos.length - 1])})` : `${K.saved} رقم ${num(nos[0])}`, 'ok');
+      if (!f.amount.value.trim()) return fail('أدخل المبلغ.', f.amount);
+      const v = parseNumber(f.amount.value);
+      if (v == null || !Number.isFinite(v) || v <= 0) return fail('المبلغ يجب أن يكون أكبر من صفر.', f.amount);
+      if (v > 1e10) return fail('المبلغ كبير جداً.', f.amount);
+      if (purpose === 'repay' && toMinor(v) > owes(personId)
+        && !(await confirmBox('المبلغ أكبر من السلفة', `المتبقي على ${data.peopleById.get(personId)?.name}: ${money(owes(personId))}، والمبلغ ${money(toMinor(v))}. هل تريد الحفظ؟`, 'نعم، احفظ'))) return;
+      // حماية من التكرار: نفس المبلغ والبند اليوم
+      const dup = data.entries.some((x) => x.kind === kind && x.date === today() && x.catId === catId && x.amount === toMinor(v));
+      if (dup && !(await confirmBox('يوجد مثله مسجل', `اليوم يوجد ${K.title} بنفس البند والمبلغ (${money(toMinor(v))}). هل تريد الحفظ مرة أخرى؟`, 'نعم، احفظ'))) return;
+      save.disabled = true;
+      try {
+        if (personId === '__new') personId = await db.savePerson({ name: newName });
+        const no = await db.addEntry({ kind, date: today(), amount: v, catId, party, personId, purpose, method, note: text, by: me });
+        clearInterval(clock);
+        close();
+        toast(`${K.saved} رقم ${num(no)}`, 'ok');
+      } catch (ex) { save.disabled = false; return fail(ex.message); }
     };
   });
 }
@@ -1056,12 +1262,13 @@ function entryView(entry) {
     </div>
     <div class="group">
       ${entry.no ? `<div class="row"><span class="grow">الرقم التسلسلي</span><b class="mono">${num(entry.no)}</b></div>` : ''}
-      <div class="row"><span class="grow">التاريخ</span><span class="muted">${fmtDate(entry.date)}</span></div>
+      <div class="row"><span class="grow">التاريخ والوقت</span><span class="muted">${fmtDateTime(entry.createdAt)}</span></div>${dateMismatch(entry) ? `
+      <div class="row tone-danger">${icon('alert', 18)}<span class="grow">تاريخ السند ${esc(fmtDate(entry.date))} يختلف عن وقت إدخاله</span></div>` : ''}
       <div class="row"><span class="grow">البند</span><span class="muted">${esc(catName(entry))}</span></div>
       ${entry.party ? `<div class="row"><span class="grow">${K.party}</span><span class="muted">${esc(entry.party)}</span></div>` : ''}
+      ${purposeName(entry) ? `<div class="row"><span class="grow">${entry.kind === 'expense' ? 'نوع الصرف' : 'نوع الاستلام'}</span><b>${esc(purposeName(entry))}</b></div>` : ''}
       <div class="row"><span class="grow">طريقة الدفع</span><span class="muted">${esc(methodName(entry))}</span></div>
       ${entry.note ? `<div class="row"><span class="grow">ملاحظات<span class="muted xs">${esc(entry.note)}</span></span></div>` : ''}
-      <div class="row"><span class="grow">وقت التسجيل</span><span class="muted xs">${fmtDateTime(entry.createdAt)}</span></div>
       ${entry.by ? `<div class="row"><span class="grow">سجّله</span><span class="muted xs" dir="ltr">${esc(entry.by)}</span></div>` : ''}
     </div>
     <p class="foot">${icon('lock', 14)} ${K.unit} مقفل ولا يمكن تعديله.</p>
@@ -1070,7 +1277,7 @@ function entryView(entry) {
     $('[data-close]', w).onclick = close;
     if ($('[data-del]', w)) $('[data-del]', w).onclick = async () => {
       const ok = await confirmBox(`حذف ${K.unit} نهائياً؟`,
-        `⚠️ لا يمكن استعادة ${K.unit} بعد حذفه.\n${K.title}${entry.no ? ` رقم ${num(entry.no)}` : ''} · ${fmtDate(entry.date)} · ${money(entry.amount)}\nسيظهر في التقارير أنه حُذف مع تفاصيله.`, 'حذف نهائياً', true);
+        `لا يمكن استعادة ${K.unit} بعد حذفه.\n${K.title}${entry.no ? ` رقم ${num(entry.no)}` : ''} · ${fmtDate(entry.date)} · ${money(entry.amount)}\nسيظهر في التقارير أنه حُذف مع تفاصيله.`, 'حذف نهائياً', true);
       if (!ok) return;
       await db.deleteEntry(entry);
       close();
@@ -1133,7 +1340,7 @@ async function deleteAccountFlow() {
   const me = acct.current();
   const unsaved = sync.state.unsaved || (await cloud.pending().catch(() => 0)) > 0;
   if (!(await confirmBox('حذف الحساب من هذا الجهاز؟',
-    `سيُحذف من هذا الجهاز: كل السندات والمصروفات والبنود والنسخ المحلية ورمز PIN، ثم يُسجَّل خروجك.\n\nتبقى نسخك في Google Drive والسحابة. عند الدخول مرة أخرى بنفس الحساب تختار: استعادة البيانات أو البدء من جديد.${unsaved ? '\n\n⚠️ توجد تعديلات لم تُرفع بعد، وستضيع. اضغط «إلغاء» ثم «مزامنة الآن» و«نسخ احتياطي الآن» أولاً.' : ''}`, 'متابعة', true))) return;
+    `سيُحذف من هذا الجهاز: كل السندات والمصروفات والبنود والنسخ المحلية ورمز PIN، ثم يُسجَّل خروجك.\n\nتبقى نسخك في Google Drive والسحابة. عند الدخول مرة أخرى بنفس الحساب تختار: استعادة البيانات أو البدء من جديد.${unsaved ? '\n\nتنبيه: توجد تعديلات لم تُرفع بعد، وستضيع. اضغط «إلغاء» ثم «مزامنة الآن» و«نسخ احتياطي الآن» أولاً.' : ''}`, 'متابعة', true))) return;
   sheet(`<form class="form" novalidate>
     <div class="sheet-nav center-title"><b>تأكيد الحذف</b></div>
     <p class="foot" style="margin-top:0">الحساب: <span dir="ltr">${esc(me?.email)}</span><br>اكتب كلمة <b>حذف</b> للتأكيد.</p>
@@ -1171,8 +1378,8 @@ async function startChoice() {
   try { has = await cloud.ownHasData(); } catch { return; }   // نسأل في فتح قادم
   if (!has) { localStorage.setItem(acct.key('cloud.decided'), '1'); return; }
   const choice = await new Promise((resolve) => {
-    sheet(`<div class="dialog"><h3>مرحباً بعودتك 👋</h3>
-      <p class="muted">وُجدت بيانات محفوظة لصندوقك في السحابة. ماذا تريد؟</p>
+    sheet(`<div class="dialog"><h3>وُجدت بيانات لصندوقك</h3>
+      <p class="muted">في السحابة نسخة محفوظة من صندوقك. ماذا تريد؟</p>
       <button class="btn primary wide" data-r="restore">استعادة بياناتي</button>
       <button class="btn danger wide" data-r="fresh">البدء من جديد</button></div>`, (w, close) => {
       w.querySelectorAll('[data-r]').forEach((b) => b.onclick = () => { close(); resolve(b.dataset.r); });
@@ -1250,6 +1457,8 @@ const actions = {
   newEntry: (el) => entryForm(el.dataset.kind || 'receipt'),
   viewEntry: (el) => { const e = data.entries.find((x) => x.id === el.dataset.id); if (e) entryView(e); },
   newCat: (el) => catForm(el.dataset.kind),
+  newPerson: () => personForm(),
+  viewPerson: (el) => personSheet(el.dataset.id),
   catMenu: (el) => {
     const c = data.catsById.get(el.dataset.id);
     if (!c) return;
@@ -1283,8 +1492,9 @@ const actions = {
   exportCsv: () => {
     const r = reportData();
     const title = `${r.kind} — ${data.meta.org || APP_NAME}`;
-    const file = `AbuSaad-report-${r.from}_${ymdOf(addDays(parseYmd(r.to), -1))}.csv`;
-    shareOrDownload(file, rep.csv({ title, period: r.title, opening: r.opening, closing: r.closing, sum: r.sum, moves: r.moves, deleted: r.dels, catName, methodName }), 'text/csv');
+    const file = `SAAD-report-${r.from}_${ymd(addDays(parseYmd(r.to), -1))}.csv`;
+    shareOrDownload(file, rep.csv({ title, period: r.title, opening: r.opening, closing: r.closing, sum: r.sum, moves: r.fmoves, deleted: r.fdels, catName, methodName, purposeName,
+      scoped: r.scope.key === 'all' ? null : { debts: r.scope.key === 'debts', sum: r.fsum } }), 'text/csv');
   },
   rangePreset: (el) => { rangePreset(el.dataset.val); render(); },
   pinCreate: () => pinSheet('create'),
@@ -1303,7 +1513,7 @@ const actions = {
     await sync.backupNow();
     const s = sync.state.status;
     if (s === 'needsAuth' && navigator.onLine) { try { auth.signIn({ silent: true }); } catch { /* يبقى الزر */ } return; }
-    toast(s === 'synced' || s === 'scheduled' ? 'تم النسخ الاحتياطي ✓' : sync.STATUS[s][0], s === 'synced' ? 'ok' : '');
+    toast(s === 'synced' || s === 'scheduled' ? 'تم النسخ الاحتياطي' : sync.STATUS[s][0], s === 'synced' ? 'ok' : '');
   },
   logout: async () => {
     const warn = sync.state.unsaved ? ' توجد تعديلات لم تُنسخ بعد إلى Drive، وتُنسخ عند دخولك القادم. للأمان اضغط «نسخ احتياطي الآن» قبل الخروج.' : '';
@@ -1347,6 +1557,7 @@ const changeActions = {
     if (ui.from > ui.to) [ui.from, ui.to] = [ui.to, ui.from];
     render();
   },
+  setRtype: (el) => { ui.rtype = el.value; render(); },
   setDigits: (el) => { settings.digits = el.value; render(); },
   setWeek: (el) => { settings.weekStart = Number(el.value); render(); },
   importFile: async (el) => {

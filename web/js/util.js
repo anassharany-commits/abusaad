@@ -41,10 +41,14 @@ export function parseNumber(input) {
     const c = ch.codePointAt(0);
     if (c >= 0x0660 && c <= 0x0669) s += String(c - 0x0660);
     else if (c >= 0x06F0 && c <= 0x06F9) s += String(c - 0x06F0);
-    else if (ch === '٫' || ch === ',') s += '.';
-    else if (ch === '٬' || /\s/.test(ch)) continue;
+    else if (ch === '٫') s += '.';
+    else if (ch === '٬' || ch === '،') s += ',';
+    else if (/\s/.test(ch)) continue;
     else s += ch;
   }
+  // الفاصلة: فاصل آلاف إذا تلتها 3 أرقام بالضبط (1,250 و 1,250.5)، وإلا فهي فاصلة عشرية (12,5).
+  if (/^\d{1,3}(,\d{3})+(\.\d*)?$/.test(s)) s = s.replace(/,/g, '');
+  else if (/^\d*,\d*$/.test(s)) s = s.replace(',', '.');
   if (s === '') return 0;
   if (!/^\d*\.?\d*$/.test(s) || s === '.') return null;
   return Number(s);

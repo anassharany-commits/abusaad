@@ -13,14 +13,22 @@ self.addEventListener('install', (e) => {
 
 self.addEventListener('activate', (e) => {
   e.waitUntil(caches.keys()
-    .then((keys) => Promise.all(keys.filter((k) => k.startsWith('abusaad-') && k !== VERSION)   // لا نمس ذاكرة تطبيق ANAS على نفس النطاق.map((k) => caches.delete(k))))
+    // لا نمس ذاكرة تطبيق ANAS على نفس النطاق.
+    .then((keys) => Promise.all(keys.filter((k) => k.startsWith('abusaad-') && k !== VERSION).map((k) => caches.delete(k))))
     .then(() => self.clients.claim()));
 });
 
 // ملفات التطبيق: الشبكة أولاً (لتصل التحديثات)، ثم النسخة المخزّنة عند انقطاع الاتصال.
-// طلبات Google لا تُعترض إطلاقاً.
+// الخطوط (IBM Plex من Google Fonts) تُخزَّن أول مرة لتعمل دون إنترنت. باقي طلبات Google لا تُعترض.
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
+  if (e.request.method === 'GET' && (url.hostname === 'fonts.googleapis.com' || url.hostname === 'fonts.gstatic.com')) {
+    e.respondWith(caches.open(VERSION).then(async (c) => (await c.match(e.request)) || fetch(e.request).then((res) => {
+      if (res.ok || res.type === 'opaque') c.put(e.request, res.clone());
+      return res;
+    })));
+    return;
+  }
   if (e.request.method !== 'GET' || url.origin !== location.origin) return;
   e.respondWith((async () => {
     const cache = await caches.open(VERSION);
