@@ -7,12 +7,14 @@ import * as acct from './account.js';
 import * as pin from './pin.js';
 import * as cloud from './cloud.js';
 import { icon } from './icons.js';
+import { mockData } from './mock.js';
+import { makeXlsx } from './xlsx.js';
 import { esc, money, num, parseNumber, toMinor, settings, today, ymd, fmtDate, fmtDateTime, relTime, parseYmd, addDays, startOfMonth, addMonths } from './util.js';
 
 const APP_NAME = 'SAAD';
 const $ = (s, r = document) => r.querySelector(s);
 const view = $('#view');
-const ui = { search: '', mkind: 'all', mper: 'month', period: 'month', offset: 0,
+const ui = { search: '', mkind: 'all', mper: 'month', period: 'month', offset: 0, source: 'real',
   from: rep.currentRange('month').from, to: today(), day: today() };
 let data = { entries: [], deleted: [], cats: [], catsById: new Map(), people: [], peopleById: new Map(), meta: { opening: 0, org: '' } };
 let lastRoute = '';
@@ -22,6 +24,7 @@ function route() {
   const [, name = '', id = ''] = (location.hash || '#/').split('/');
   return { name: name || 'home', id: decodeURIComponent(id) };
 }
+const isDemo = () => ui.source === 'demo';
 const go = (hash) => { location.hash = hash; };
 const can = acct.can;
 const shared = () => acct.ledger();   // صندوق شاركه معي غيري (null = صندوقي)
@@ -35,6 +38,9 @@ async function load() {
 async function render() {
   await load();
   const r = route();
+  // المعاينة التجريبية: تبدّل البيانات في الذاكرة داخل صفحة التقارير فقط، وتُلغى عند مغادرتها.
+  if (r.name !== 'reports') ui.source = 'real';
+  if (isDemo()) data = mockData(data.cats);
   // الصلاحيات: الصفحات غير المسموحة تعود للرئيسية.
   if ((r.name === 'moves' && !can.moves) || (r.name === 'reports' && !can.reports) || (r.name === 'people' && !can.viewEntries)
     || (['restore', 'users', 'cats'].includes(r.name) && !can.manage)) { go('#/'); return; }
@@ -43,7 +49,6 @@ async function render() {
   const key = r.name + '/' + r.id;
   const views = { home: vHome, moves: vMoves, reports: vReports, settings: vSettings, restore: vRestore, users: vUsers, cats: vCats, people: vPeople };
   view.innerHTML = (views[r.name] || vHome)(r.id);
-  document.body.classList.toggle('home-mode', !views[r.name] || r.name === 'home');   // الرئيسية بلا شريط سفلي
   const tab = { restore: 'settings', users: 'settings', cats: 'settings', people: 'home' }[r.name] || r.name;
   document.querySelectorAll('.tabbar a').forEach((a) => a.classList.toggle('on', a.dataset.tab === tab));
   if (key !== lastRoute) { window.scrollTo(0, 0); lastRoute = key; }
@@ -125,7 +130,7 @@ function vHome() {
   <div class="home">
     <header class="home-top">
       <span class="brand"><img src="icons/icon-192.png" alt="" width="28" height="28">${APP_NAME}</span>
-      <span class="home-top-end">${syncBadge()}<a class="nav-btn" href="#/settings" aria-label="الإعدادات">${icon('settings', 22)}</a></span>
+      <span class="home-top-end">${syncBadge()}</span>
     </header>
     <section class="home-hero">
       <h1 class="home-title">${esc(data.meta.org || 'الصندوق')}</h1>
@@ -148,25 +153,25 @@ function vHome() {
       `<button class="home-action ${k}" data-act="newEntry" data-kind="${k}"><span class="act-ic">${icon(KIND_UI[k].ic, 22)}</span>
         <span class="grow"><b>${KIND_UI[k].title}</b><span class="xs">${k === 'receipt' ? 'مبلغ يدخل الصندوق' : 'مبلغ يخرج من الصندوق'}</span></span></button>`).join('')}</div>` : ''}
 
-    <nav class="home-tiles" aria-label="الأقسام">
-      ${can.moves ? `<a class="home-tile" href="#/moves">
-        <span class="home-tile-ic">${icon('list', 30)}</span>
-        <span class="grow"><b>الحركات</b><span class="muted sm">${data.entries.length ? `${num(data.entries.length)} حركة · سندات الاستلام وقيود الصرف` : 'لا توجد حركات بعد'}</span></span>
-        ${icon('forward', 18, 'chev')}
-      </a>` : ''}
+    <nav class="home-tiles" aria-label="وصول سريع">
       ${can.viewEntries ? `<a class="home-tile" href="#/people">
         <span class="home-tile-ic">${icon('users', 30)}</span>
         <span class="grow"><b>المديونيات</b><span class="muted sm">${(() => { const owe = ledgerOf().filter((x) => x.outstanding > 0);
           return owe.length ? `${num(owe.length)} عليهم سلف · المتبقي ${money(owe.reduce((t, x) => t + x.outstanding, 0))}` : `${num(data.people.length)} شخص · لا توجد سلف قائمة`; })()}</span></span>
         ${icon('forward', 18, 'chev')}
       </a>` : ''}
-      ${can.reports ? `<a class="home-tile" href="#/reports">
-        <span class="home-tile-ic">${icon('chart', 30)}</span>
-        <span class="grow"><b>التقارير</b><span class="muted sm">يومية · أسبوعية · شهرية · فترة محددة</span></span>
-        ${icon('forward', 18, 'chev')}
-      </a>` : ''}
     </nav>
+    ${can.moves ? recentMoves() : ''}
   </div>`;
+}
+
+/** آخر 5 حركات بحسب وقت التسجيل (ضمن ما تسمح به صلاحية المستخدم). */
+function recentMoves() {
+  const since = acct.viewSince() || '0000';
+  const list = data.entries.filter((e) => e.date >= since).sort((a, b) => b.createdAt - a.createdAt).slice(0, 5);
+  return `<div class="sec-head"><span>أحدث الحركات</span>${list.length ? '<a class="sec-link" href="#/moves">عرض الكل</a>' : ''}</div>
+    <div class="group">${list.map((e) => moveRow(e, true)).join('')
+      || `<div class="row muted">لا توجد حركات بعد.${hasEntryBar() ? ' سجّل أول حركة من الأزرار أعلاه.' : ''}</div>`}</div>`;
 }
 
 // ---------------------------------------------------------------- الحركات
@@ -218,9 +223,9 @@ function renderMoveList() {
 /** حركة مستخدم مضاف تاريخها غير يوم إدخالها الفعلي (لا يحدث من التطبيق نفسه). */
 const dateMismatch = (e) => !!e.by && !!e.createdAt && e.date !== ymd(new Date(e.createdAt));
 
-function moveRow(e) {
+function moveRow(e, withDate = false) {
   const K = KIND_UI[e.kind] || KIND_UI.receipt;
-  const sub = [dateMismatch(e) && 'تاريخ مختلف عن وقت الإدخال', e.party, purposeName(e), methodName(e), e.note].filter(Boolean).map(esc).join(' · ');
+  const sub = [dateMismatch(e) && 'تاريخ مختلف عن وقت الإدخال', withDate && (e.date === today() ? 'اليوم' : fmtDate(e.date, { day: 'numeric', month: 'short' })), e.party, purposeName(e), methodName(e), e.note].filter(Boolean).map(esc).join(' · ');
   return `<button class="row" data-act="viewEntry" data-id="${e.id}">
     <span class="${K.tone}">${icon(K.ic, 26)}</span>
     <span class="grow"><span class="title">${esc(catName(e))}${noTag(e)}</span>${sub ? `<span class="muted xs">${sub}</span>` : ''}</span>
@@ -461,7 +466,7 @@ function reportData() {
   const scope = reportScope();
   const fmoves = moves.filter(scope.test);
   const dels = deletedIn(r.from, r.to);
-  return { ...r, kind: scope.label ? `${r.kind} — ${scope.label}` : r.kind, sum, opening, closing, moves, scope, fmoves,
+  return { ...r, kind: [r.kind, scope.label, isDemo() && 'بيانات تجريبية'].filter(Boolean).join(' — '), sum, opening, closing, moves, scope, fmoves,
     fsum: rep.summarize(fmoves, '0000', null), fdels: dels.filter(scope.test),
     inCats: rep.byCategory(data.entries, 'receipt', data.catsById, r.from, r.to),
     outCats: rep.byCategory(data.entries, 'expense', data.catsById, r.from, r.to),
@@ -517,6 +522,33 @@ function allBody(r) {
       : '<div class="row muted">لا توجد حركات في هذه الفترة.</div>'}</div>`;
 }
 
+/** بيانات الرسم: أعمدة المقبوضات والمصروفات على أجزاء الفترة. null إن لم توجد حركات. */
+function chartOf(r) {
+  if (!r.fmoves.length) return null;
+  const { unit, list } = rep.buckets(r.fmoves, r.from, r.to);
+  const s = r.scope, inc = { key: 'inc', tone: 'tone-success' }, exp = { key: 'exp', tone: 'tone-danger' };
+  const series = s.key === 'debts' ? [{ ...exp, label: 'سلف صُرفت' }, { ...inc, label: 'سُدّد من السلف' }]
+    : s.kind ? [{ ...(s.kind === 'receipt' ? inc : exp), label: s.label }]
+      : [{ ...inc, label: 'المقبوضات' }, { ...exp, label: 'المصروفات' }];
+  const title = `${s.key === 'debts' ? 'السلف والسداد' : series.map((x) => x.label).join(' و')}${{ day: ' حسب اليوم', week: ' حسب الأسبوع', month: ' حسب الشهر', year: ' حسب السنة' }[list.length > 1 ? unit : ''] || ''}`;
+  return { title, series, groups: list, max: Math.max(...list.flatMap((g) => series.map((x) => g[x.key]))) };
+}
+function chartHtml(r) {
+  const c = chartOf(r);
+  if (!c) return '';
+  const step = Math.ceil(c.groups.length / 7);
+  const desc = c.groups.map((g) => `${g.label}: ${c.series.map((x) => `${x.label} ${money(g[x.key])}`).join('، ')}`).join(' — ');
+  return `<figure class="chart">
+    <figcaption><b>${esc(c.title)}</b><span class="legend">${c.series.map((x) => `<span class="${x.tone}"><i></i><span>${esc(x.label)}</span></span>`).join('')}</span></figcaption>
+    <span class="chart-max">${money(c.max)}</span>
+    <div class="plot" role="img" aria-label="${esc(desc)}">${c.groups.map((g, i) => `<div class="slot">
+      <div class="pair">${c.series.map((x) => `<span class="${x.tone}" style="height:${g[x.key] ? Math.max(2, (g[x.key] / c.max) * 100).toFixed(1) : 0}%"></span>`).join('')}</div>
+      <span class="tick">${i % step ? '' : esc(g.label)}</span></div>`).join('')}</div>
+  </figure>`;
+}
+/** اسم ملف التصدير. */
+const reportFile = (r, ext) => `SAAD-${isDemo() ? 'demo-' : ''}${r.from}_${ymd(addDays(parseYmd(r.to), -1))}.${ext}`;
+
 function vReports() {
   const r = reportData();
   const shifter = ['week', 'month'].includes(ui.period) ? `<div class="period-nav">
@@ -528,6 +560,8 @@ function vReports() {
     actions: `<button class="nav-btn" data-act="shareMenu" aria-label="مشاركة">${icon('share', 22)}</button>`,
   }) + `
   <div class="page">
+    ${seg('source', [['real', 'البيانات الحقيقية'], ['demo', 'معاينة بيانات تجريبية']])}
+    ${isDemo() ? `<div class="note">${icon('eye', 20)}<div class="sm">أرقام وأسماء وهمية لمعاينة شكل التقرير. لا تُحفظ ولا تختلط ببيانات صندوقك.</div></div>` : ''}
     ${seg('period', [['day', 'يومي'], ['week', 'أسبوعي'], ['month', 'شهري'], ['custom', 'فترة محددة']])}
     ${scopeSelect()}
     ${ui.period === 'day' ? `<div class="group"><label class="field"><span>اليوم</span><input type="date" data-act="setDay" value="${ui.day}" max="${today()}"></label></div>` : ''}
@@ -538,8 +572,13 @@ function vReports() {
     <div class="chips">${[['week', `آخر ${num(7)} أيام`], ['month', 'هذا الشهر'], ['lastMonth', 'الشهر الماضي'], ['year', 'هذه السنة']]
       .map(([v, l]) => `<button class="chip" data-act="rangePreset" data-val="${v}">${l}</button>`).join('')}</div>` : ''}
     ${shifter}
-    <button class="btn wide report-btn share-img" data-act="shareImage">${icon('share', 20)} مشاركة التقرير كصورة</button>
+    <div class="export-bar">
+      <button class="btn share-img" data-act="shareImage">${icon('share', 18)} مشاركة التقرير كصورة</button>
+      <button class="btn share-img" data-act="exportPdf" aria-label="تصدير PDF">PDF</button>
+      <button class="btn share-img" data-act="exportXlsx" aria-label="تصدير Excel">Excel</button>
+    </div>
     <div class="sec-head"><span>${esc(r.title)}</span></div>
+    ${chartHtml(r)}
     ${r.scope.key !== 'all' ? scopedBody(r) : allBody(r)}
     ${deletedSection(r.fdels)}
   </div>`;
@@ -548,10 +587,9 @@ const kpi = (label, value, sub = '', tone = '') => `<div class="stat"><span clas
   ${sub ? `<span class="xs muted">${sub}</span>` : ''}</div>`;
 
 /** نموذج صورة التقرير: نفس أرقام الشاشة بصيغة تصلح للرسم. */
-function reportImageModel() {
+function reportImageModel(MAX = 31) {
   const r = reportData();
   const { sum } = r;
-  const MAX = 31;
   const cap = (rows) => ({ rows: rows.slice(0, MAX), more: rows.length > MAX ? `و ${num(rows.length - MAX)} أخرى…` : '' });
   const catRows = (list, total) => list.map((c) => ({ title: c.name, sub: `${num(c.count)} حركة · ${num(total ? (c.amount / total) * 100 : 0, 1)}٪`, value: money(c.amount) }));
   const sections = [];
@@ -581,11 +619,11 @@ function reportImageModel() {
         { label: 'صافي الفترة', value: money(sum.net) },
         { label: 'رصيد آخر الفترة', value: money(r.closing), note: `أول الفترة ${money(r.opening)}`, tone: 'muted' },
       ],
-      chart: null,
+      chart: chartOf(r),
       sections,
       footer: `${APP_NAME} · أُنشئ ${fmtDateTime(Date.now())}`,
     },
-    file: `SAAD-${r.from}_${ymd(addDays(parseYmd(r.to), -1))}.png`,
+    file: reportFile(r, 'png'),
   };
 }
 
@@ -613,34 +651,35 @@ function scopedImageModel(r, cap) {
   return {
     model: { brand: APP_NAME, title: r.kind, subtitle: data.meta.org || APP_NAME, period: r.title,
       kpis: scopeKpis(r).map(([label, value, note, tone]) => ({ label, value, note, tone: tones[tone] || '' })),
-      chart: null, sections, footer: `${APP_NAME} · أُنشئ ${fmtDateTime(Date.now())}` },
-    file: `SAAD-${r.from}_${ymd(addDays(parseYmd(r.to), -1))}.png`,
+      chart: chartOf(r), sections, footer: `${APP_NAME} · أُنشئ ${fmtDateTime(Date.now())}` },
+    file: reportFile(r, 'png'),
   };
 }
 
-/** معاينة الصورة ثم مشاركتها (واتساب، الصور، البريد…) أو حفظها. */
-async function shareReportImage() {
-  await document.fonts?.ready;   // الصورة تُرسم بخط IBM Plex بعد تحميله
-  const { renderReport, canvasToFile } = await import('./report-image.js');
-  const { model, file: name } = reportImageModel();
-  const { url, file } = canvasToFile(renderReport(model), name);
+/** معاينة التقرير (صورة أو PDF) ثم مشاركته (واتساب، الصور، البريد…) أو حفظه. */
+async function shareReport(type) {
+  await document.fonts?.ready;   // يُرسم بخط IBM Plex بعد تحميله
+  const { renderReport, renderPages, canvasToFile } = await import('./report-image.js');
+  const pdf = type === 'pdf';
+  const { model, file: name } = reportImageModel(pdf ? Infinity : 31);
+  let url, file, pages = 1;
+  if (pdf) {
+    const { makePdf } = await import('./pdf.js');
+    const imgs = renderPages(model);
+    url = imgs[0].url; pages = imgs.length;
+    file = new File([makePdf(imgs)], name.replace(/png$/, 'pdf'), { type: 'application/pdf' });
+  } else ({ url, file } = canvasToFile(renderReport(model), name));
   const canShare = !!navigator.canShare?.({ files: [file] });
+  const what = pdf ? 'ملف PDF' : 'صورة التقرير';
   sheet(`<div class="form">
-    <div class="sheet-nav"><button type="button" class="nav-btn" data-close>إغلاق</button><b>صورة التقرير</b><span></span></div>
-    <img class="report-preview" src="${url}" alt="صورة التقرير">
-    <button type="button" class="btn primary wide" data-share>${icon('share', 20)} ${canShare ? 'مشاركة / إرسال' : 'تنزيل الصورة'}</button>
-    <p class="foot center">${canShare ? 'اختر واتساب أو «حفظ الصورة» من قائمة المشاركة.' : 'أو اضغط مطولاً على الصورة لحفظها.'}</p>
+    <div class="sheet-nav"><button type="button" class="nav-btn" data-close>إغلاق</button><b>${what}</b><span></span></div>
+    ${pages > 1 ? `<p class="foot center">الصفحة 1 من ${num(pages)}</p>` : ''}
+    <img class="report-preview" src="${url}" alt="${what}">
+    <button type="button" class="btn primary wide" data-share>${icon('share', 20)} ${canShare ? 'مشاركة / حفظ' : 'تنزيل'}</button>
+    <p class="foot center">${canShare ? `اختر واتساب أو «${pdf ? 'حفظ في الملفات' : 'حفظ الصورة'}» من قائمة المشاركة.` : pdf ? '' : 'أو اضغط مطولاً على الصورة لحفظها.'}</p>
   </div>`, (w, close) => {
     $('[data-close]', w).onclick = close;
-    $('[data-share]', w).onclick = async () => {
-      if (canShare) {
-        try { await navigator.share({ files: [file], title: model.title }); return; }
-        catch (e) { if (e.name === 'AbortError') return; }
-      }
-      const a = document.createElement('a');
-      a.href = url; a.download = name;
-      document.body.appendChild(a); a.click(); a.remove();
-    };
+    $('[data-share]', w).onclick = () => shareOrDownload(file.name, file, file.type);
   });
 }
 
@@ -678,15 +717,7 @@ function vSettings() {
   <div class="page">
     ${standalone ? '' : `<div class="note">${icon('share', 20)}<div><b>ثبّت التطبيق على الشاشة الرئيسية</b><br>
       <span class="sm">في Safari اضغط زر المشاركة ثم «إضافة إلى الشاشة الرئيسية». هكذا يعمل التطبيق كاملاً دون إنترنت، وتبقى بياناته محفوظة بشكل دائم.</span></div></div>`}
-    <div class="sec-head"><span>حسابي</span></div>
-    <div class="group">
-      <div class="row">${icon('google', 20)}<span class="grow">${esc(acct.current()?.name || 'حساب Google')}<span class="muted xs" dir="ltr">${esc(acct.current()?.email)}</span></span></div>
-      ${auth.linked ? '' : `<button class="row link" data-act="signIn">${icon('cloud-upload', 18)}<span class="grow">السماح بالنسخ الاحتياطي على Google Drive</span></button>`}
-      <button class="row danger" data-act="logout">${icon('logout', 18)}<span class="grow">تسجيل الخروج</span></button>
-      <button class="row danger" data-act="deleteAccount">${icon('trash', 18)}<span class="grow">حذف الحساب من هذا الجهاز<span class="muted xs">تبقى نسخك في Drive والسحابة للاستعادة لاحقاً</span></span></button>
-    </div>
-    <p class="foot">يُحفظ النسخ في مجلد مخفي خاص بالتطبيق داخل Google Drive، ولا يصل التطبيق إلى أي ملفات أخرى لديك. بعد تسجيل الخروج تبقى بياناتك على هذا الجهاز، ولا تظهر إلا بعد الدخول بحسابك.</p>
-    ${can.manage ? `<div class="sec-head"><span>الصندوق</span></div>
+    ${can.manage ? `<div class="sec-head"><span>إعدادات الصندوق</span></div>
     <div class="group">
       <button class="row" data-act="editOrg">${icon('wallet', 18)}<span class="grow">اسم الجهة / المنشأة<span class="muted xs">يظهر في الرئيسية وفي التقارير</span></span><span class="muted">${esc(data.meta.org || 'غير محدد')}</span></button>
       <button class="row" data-act="editOpening">${icon('cash', 18)}<span class="grow">الرصيد الافتتاحي<span class="muted xs">المبلغ الموجود في الصندوق قبل أول حركة</span></span><b class="mono">${money(data.meta.opening)}</b></button>
@@ -697,7 +728,6 @@ function vSettings() {
     ${can.manage && cloud.configured() ? `
     <div class="sec-head"><span>المستخدمون والصلاحيات</span></div>
     <div class="group"><a class="row link" href="#/users">${icon('users', 18)}<span class="grow">إضافة مستخدم وإدارة الصلاحيات<span class="muted xs">شارك صندوقك مع أشخاص آخرين ببريدهم في Google</span></span>${icon('forward', 16, 'chev')}</a></div>` : ''}
-    ${cloud.configured() ? `<div class="sec-head"><span>المزامنة</span></div><div class="group" id="cloudBox">${cloudBoxHtml()}</div>` : ''}
 
     <div class="sec-head"><span>قفل التطبيق</span></div>
     <div class="group">${pin.enabled() ? `
@@ -708,15 +738,16 @@ function vSettings() {
     </div>
     <p class="foot">يُطلب الرمز (${num(pin.LENGTH)} أرقام) عند كل فتح للتطبيق، وبعد ساعة من عدم الاستخدام. إذا نسيته، تتحقق بحساب Google نفسه ثم تنشئ رمزاً جديداً.</p>
 
-    ${can.manage ? `<div class="sec-head"><span>حالة النسخ الاحتياطي</span></div>
-    <div class="group" id="syncBox">${syncBoxHtml()}</div>
-
-    <div class="sec-head"><span>الاستعادة والملفات</span></div>
+    <div class="sec-head"><span>النسخ الاحتياطي والمزامنة</span></div>
+    ${cloud.configured() ? `<div class="group" id="cloudBox">${cloudBoxHtml()}</div>` : ''}
+    ${auth.linked ? '' : `<div class="group"><button class="row link" data-act="signIn">${icon('cloud-upload', 18)}<span class="grow">السماح بالنسخ الاحتياطي على Google Drive</span></button></div>`}
+    ${can.manage ? `<div class="group" id="syncBox">${syncBoxHtml()}</div>
     <div class="group">
       <a class="row link" href="#/restore">${icon('history', 18)}<span class="grow">استعادة من نسخة احتياطية</span>${icon('forward', 16, 'chev')}</a>
       <button class="row link" data-act="exportJson">${icon('download', 18)}<span class="grow">حفظ نسخة كملف على الجهاز</span></button>
       <button class="row link" data-act="sendBackup">${icon('share', 18)}<span class="grow">إرسال نسخة إلى حساب Google آخر</span>${icon('forward', 16, 'chev')}</button>
     </div>` : ''}
+    <p class="foot">يُحفظ النسخ في مجلد مخفي خاص بالتطبيق داخل Google Drive، ولا يصل التطبيق إلى أي ملفات أخرى لديك.</p>
 
     <div class="sec-head"><span>التفضيلات</span></div>
     <div class="group">
@@ -734,7 +765,14 @@ function vSettings() {
       <div class="row"><span class="grow">قيود الصرف</span><span class="muted">${num(data.entries.length - nIn)}</span></div>
       <div class="row"><span class="grow">الحركات المحذوفة</span><span class="muted">${num(data.deleted.length)}</span></div>
     </div>
-    <p class="foot center">${APP_NAME} · الإصدار 1.0</p>
+    <p class="foot">${APP_NAME} · الإصدار 1.0</p>
+
+    <div class="sec-head"><span>حسابي</span></div>
+    <div class="group">
+      <div class="row">${icon('google', 20)}<span class="grow">${esc(acct.current()?.name || 'حساب Google')}<span class="muted xs" dir="ltr">${esc(acct.current()?.email)}</span></span></div>
+      <button class="row danger" data-act="logout">${icon('logout', 18)}<span class="grow">تسجيل الخروج<span class="muted xs">تبقى بياناتك على هذا الجهاز، ولا تظهر إلا بعد الدخول بحسابك</span></span></button>
+      <button class="row danger" data-act="deleteAccount">${icon('trash', 18)}<span class="grow">حذف الحساب من هذا الجهاز<span class="muted xs">تبقى نسخك في Drive والسحابة للاستعادة لاحقاً</span></span></button>
+    </div>
   </div>`;
 }
 
@@ -1272,7 +1310,7 @@ function entryView(entry) {
       ${entry.by ? `<div class="row"><span class="grow">سجّله</span><span class="muted xs" dir="ltr">${esc(entry.by)}</span></div>` : ''}
     </div>
     <p class="foot">${icon('lock', 14)} ${K.unit} مقفل ولا يمكن تعديله.</p>
-    ${can.manage ? `<div class="group"><button type="button" class="row danger" data-del>${icon('trash', 18)}<span class="grow">حذف ${K.unit} نهائياً</span></button></div>` : ''}
+    ${can.manage && !entry.demo ? `<div class="group"><button type="button" class="row danger" data-del>${icon('trash', 18)}<span class="grow">حذف ${K.unit} نهائياً</span></button></div>` : ''}
   </div>`, (w, close) => {
     $('[data-close]', w).onclick = close;
     if ($('[data-del]', w)) $('[data-del]', w).onclick = async () => {
@@ -1486,15 +1524,16 @@ const actions = {
     } }),
   shareMenu: (el) => actionMenu([
     { label: 'مشاركة كصورة', icon: 'share', run: () => actions.shareImage(el) },
-    { label: 'تصدير ملف Excel (CSV)', icon: 'file', run: () => actions.exportCsv(el) },
+    { label: 'تصدير PDF', icon: 'file', run: () => actions.exportPdf(el) },
+    { label: 'تصدير Excel', icon: 'file', run: () => actions.exportXlsx(el) },
   ]),
-  shareImage: () => shareReportImage().catch((e) => toast('تعذّر إنشاء الصورة: ' + e.message, 'bad')),
-  exportCsv: () => {
+  shareImage: () => shareReport('image').catch((e) => toast('تعذّر إنشاء الصورة: ' + e.message, 'bad')),
+  exportPdf: () => shareReport('pdf').catch((e) => toast('تعذّر إنشاء ملف PDF: ' + e.message, 'bad')),
+  exportXlsx: () => {
     const r = reportData();
-    const title = `${r.kind} — ${data.meta.org || APP_NAME}`;
-    const file = `SAAD-report-${r.from}_${ymd(addDays(parseYmd(r.to), -1))}.csv`;
-    shareOrDownload(file, rep.csv({ title, period: r.title, opening: r.opening, closing: r.closing, sum: r.sum, moves: r.fmoves, deleted: r.fdels, catName, methodName, purposeName,
-      scoped: r.scope.key === 'all' ? null : { debts: r.scope.key === 'debts', sum: r.fsum } }), 'text/csv');
+    const rows = rep.tableRows({ title: `${r.kind} — ${data.meta.org || APP_NAME}`, period: r.title, opening: r.opening, closing: r.closing, sum: r.sum, moves: r.fmoves, deleted: r.fdels, catName, methodName, purposeName,
+      scoped: r.scope.key === 'all' ? null : { debts: r.scope.key === 'debts', sum: r.fsum } });
+    shareOrDownload(reportFile(r, 'xlsx'), makeXlsx(rows), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
   },
   rangePreset: (el) => { rangePreset(el.dataset.val); render(); },
   pinCreate: () => pinSheet('create'),

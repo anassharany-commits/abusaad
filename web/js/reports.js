@@ -56,10 +56,28 @@ export function label(s, period, short = false) {
   return short ? start.toLocaleDateString(loc, o) : `${start.toLocaleDateString(loc, o)} – ${last.toLocaleDateString(loc, o)}`;
 }
 
-/** CSV مع BOM ليفتحه Excel بالعربية بشكل صحيح: الملخص، ثم كشف الحركات، ثم المحذوفات. */
-export function csv({ title, period, opening, closing, sum, moves, deleted, catName, methodName, purposeName = () => '', scoped = null }) {
-  const q = (v) => `"${String(v).replace(/"/g, '""')}"`;
-  const m2 = (minor) => (minor / 100).toFixed(2);
+/** تقسيم الفترة [from, to) لأعمدة الرسم: أيام حتى 10، ثم أسابيع حتى 62 يوماً، ثم أشهر حتى سنتين، ثم سنوات. من الأقدم للأحدث. */
+export function buckets(entries, from, to) {
+  const days = Math.round((parseYmd(to) - parseYmd(from)) / 864e5);
+  const unit = days <= 10 ? 'day' : days <= 62 ? 'week' : days <= 731 ? 'month' : 'year';
+  const fmt = (d, o) => d.toLocaleDateString(`ar-u-ca-gregory-nu-${settings.digits}`, o);
+  const list = [];
+  for (let s = parseYmd(from); ymd(s) < to;) {
+    const next = unit === 'day' ? addDays(s, 1) : unit === 'week' ? addDays(s, 7) : unit === 'month' ? addMonths(s, 1) : new Date(s.getFullYear() + 1, 0, 1);
+    const end = ymd(next) < to ? next : parseYmd(to), last = addDays(end, -1);
+    const name = unit === 'day' ? fmt(s, days <= 7 ? { weekday: 'short' } : { day: 'numeric' })
+      : unit === 'week' ? (ymd(last) === ymd(s) ? fmt(s, { day: 'numeric' }) : `${fmt(s, { day: 'numeric' })}–${fmt(last, { day: 'numeric' })}`)
+        : fmt(s, unit === 'month' ? { month: 'short' } : { year: 'numeric' });
+    list.push({ ...summarize(entries, ymd(s), ymd(end)), label: name });
+    s = end;
+  }
+  return { unit, list };
+}
+
+/** صفوف ملف Excel: الملخص، ثم كشف الحركات، ثم المحذوفات. الخلية: نص أو عدد أو {m: هللات} أو {d: 'YYYY-MM-DD'}، والصف العريض عليه bold. */
+export function tableRows({ title, period, opening, closing, sum, moves, deleted, catName, methodName, purposeName = () => '', scoped = null }) {
+  const m2 = (m) => ({ m });
+  const H = (row) => Object.assign(row, { bold: true });
   // التقرير المحدد (نوع أو بند أو المديونيات): مجموع تراكمي بدل رصيد الصندوق.
   const head = scoped
     ? (scoped.debts
@@ -67,23 +85,23 @@ export function csv({ title, period, opening, closing, sum, moves, deleted, catN
       : [['الإجمالي', m2(scoped.sum.inc + scoped.sum.exp)], ['عدد الحركات', scoped.sum.count]])
     : [['رصيد أول الفترة', m2(opening)], ['إجمالي المقبوضات', m2(sum.inc)], ['إجمالي المصروفات', m2(sum.exp)],
       ['صافي الفترة', m2(sum.net)], ['رصيد آخر الفترة', m2(closing)]];
-  const rows = [[title], [period], [], ...head, [],
-    ['النوع', 'الرقم', 'التاريخ', 'البند', 'الطرف', 'نوع الصرف/الاستلام', 'طريقة الدفع', 'وارد', 'منصرف',
-      scoped ? (scoped.debts ? 'صافي المديونية' : 'المجموع التراكمي') : 'الرصيد', 'ملاحظات']];
+  const rows = [H([title]), [period], [], ...head, [],
+    H(['النوع', 'الرقم', 'التاريخ', 'البند', 'الطرف', 'نوع الصرف/الاستلام', 'طريقة الدفع', 'وارد', 'منصرف',
+      scoped ? (scoped.debts ? 'صافي المديونية' : 'المجموع التراكمي') : 'الرصيد', 'ملاحظات'])];
   let bal = scoped ? 0 : opening;
   for (const e of moves) {
     const isIn = e.kind !== 'expense';
     bal += scoped && !scoped.debts ? e.amount : scoped?.debts ? (isIn ? -e.amount : e.amount) : isIn ? e.amount : -e.amount;
-    rows.push([isIn ? 'سند استلام' : 'قيد صرف', e.no || '', e.date, catName(e), e.party || '', purposeName(e), methodName(e),
+    rows.push([isIn ? 'سند استلام' : 'قيد صرف', e.no || '', { d: e.date }, catName(e), e.party || '', purposeName(e), methodName(e),
       isIn ? m2(e.amount) : '', isIn ? '' : m2(e.amount), m2(bal), e.note || '']);
   }
   if (deleted.length) {
-    rows.push([], ['حركات محذوفة (غير محسوبة في الإجماليات)'], ['النوع', 'الرقم', 'التاريخ', 'البند', 'المبلغ', 'ملاحظات', 'وقت الحذف']);
+    rows.push([], H(['حركات محذوفة (غير محسوبة في الإجماليات)']), H(['النوع', 'الرقم', 'التاريخ', 'البند', 'المبلغ', 'ملاحظات', 'وقت الحذف']));
     for (const d of deleted) {
-      rows.push([d.kind === 'expense' ? 'قيد صرف' : 'سند استلام', d.no || '', d.date, catName(d), m2(d.amount), d.note || '', new Date(d.deletedAt).toLocaleString('en-GB')]);
+      rows.push([d.kind === 'expense' ? 'قيد صرف' : 'سند استلام', d.no || '', { d: d.date }, catName(d), m2(d.amount), d.note || '', new Date(d.deletedAt).toLocaleString('en-GB')]);
     }
   }
-  return '﻿' + rows.map((r) => r.map(q).join(',')).join('\r\n');
+  return rows;
 }
 
 /**

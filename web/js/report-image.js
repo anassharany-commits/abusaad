@@ -4,7 +4,7 @@
 const W = 1080, PAD = 56, S = 1;   // العرض بالبكسل
 const C = {
   bg: '#f2f2f7', card: '#ffffff', text: '#111114', muted: '#6e6e73', sep: '#e3e3e8',
-  accent: '#0d7c66', accentSoft: '#c6ebe1', success: '#1f9d55', danger: '#e5341f',
+  accent: '#0d7c66', success: '#1f9d55', danger: '#e5341f',
 };
 const FONT = '"IBM Plex Sans Arabic", -apple-system, BlinkMacSystemFont, "SF Arabic", "Segoe UI", Tahoma, sans-serif';
 const font = (size, weight = 400) => `${weight} ${size}px ${FONT}`;
@@ -13,7 +13,7 @@ const font = (size, weight = 400) => `${weight} ${size}px ${FONT}`;
  * model = {
  *   title, subtitle, period,
  *   kpis: [{ label, value, note?, tone? }],
- *   chart: { title, bars: [{ label, value, cur? }] } | null,
+ *   chart: { title, max, series: [{ key: 'inc'|'exp', label }], groups: [{ label, inc, exp }] } | null,
  *   sections: [{ title, total?, tone?, rows: [{ title, sub?, value, strike? }], more?, foot? }],
  *   footer
  * }
@@ -30,6 +30,36 @@ export function renderReport(model) {
   return canvas;
 }
 
+/** صفحات A4 لملف PDF: [{url, w, h}] بصيغة JPEG. تُقص بين الصفوف لا في وسطها. */
+export function renderPages(model) {
+  const H = Math.round(W * 297 / 210), K = 1.5, TOP = 44, FOOT = 64;
+  const breaks = [];
+  const total = layout(document.createElement('canvas').getContext('2d'), model, false, breaks);
+  const parts = [];
+  for (let start = 0; start < total;) {
+    const limit = start + H - FOOT - (start ? TOP : 0);
+    const end = limit >= total ? total : Math.max(...breaks.filter((b) => b <= limit && b > start), start + 1);
+    parts.push([start, end === start + 1 ? limit : end]);
+    start = parts.at(-1)[1];
+  }
+  return parts.map(([start, end], i) => {
+    const canvas = document.createElement('canvas');
+    canvas.width = W * K; canvas.height = H * K;
+    const ctx = canvas.getContext('2d');
+    ctx.scale(K, K);
+    ctx.fillStyle = C.bg; ctx.fillRect(0, 0, W, H);
+    ctx.save();
+    const off = start ? TOP : 0;
+    ctx.beginPath(); ctx.rect(0, off, W, end - start); ctx.clip();
+    ctx.translate(0, off - start);
+    layout(ctx, model, true, null, [start, end]);
+    ctx.restore();
+    ctx.direction = 'ltr';
+    if (parts.length > 1) text(ctx, `${i + 1} / ${parts.length}`, W / 2, H - 24, font(20), C.muted, 'center');
+    return { url: canvas.toDataURL('image/jpeg', .9), w: canvas.width, h: canvas.height };
+  });
+}
+
 /** تحويل اللوحة إلى ملف PNG بشكل متزامن (يحافظ على «لمسة المستخدم» المطلوبة للمشاركة في iOS). */
 export function canvasToFile(canvas, name) {
   const url = canvas.toDataURL('image/png');
@@ -39,13 +69,14 @@ export function canvasToFile(canvas, name) {
   return { url, file: new File([bytes], name, { type: 'image/png' }) };
 }
 
-function layout(ctx, m, draw) {
+/** draw=false: قياس فقط، ويملأ breaks بمواضع القص المسموحة. win: الجزء الظاهر [من، إلى] لتخطي ما خارجه. */
+function layout(ctx, m, draw, breaks = null, win = null) {
   ctx.direction = 'rtl';
   ctx.textBaseline = 'alphabetic';
   const R = W - PAD, L = PAD, inner = W - PAD * 2;
   let y = 0;
 
-  if (draw) { ctx.fillStyle = C.bg; ctx.fillRect(0, 0, W, 1e5); }
+  if (draw) { ctx.fillStyle = C.bg; ctx.fillRect(0, win ? win[0] : 0, W, win ? win[1] - win[0] : 1e5); }
 
   // الترويسة
   if (draw) {
@@ -71,25 +102,33 @@ function layout(ctx, m, draw) {
   y += Math.ceil(m.kpis.length / 2) * (kh + gap) + 16;
 
   // الرسم البياني
-  if (m.chart?.bars.length) {
+  if (m.chart) {
     y = head(ctx, m.chart.title, null, null, y, draw);
     const ch = 330;
     if (draw) {
       card(ctx, L, y, inner, ch);
-      const bars = m.chart.bars, n = bars.length;
-      const max = Math.max(...bars.map((b) => b.value), 1);
-      const area = { x: L + 28, w: inner - 56, top: y + 30, bottom: y + ch - 62 };
-      const slot = area.w / n, bw = Math.max(4, Math.min(56, slot * 0.66));
-      const step = Math.max(1, Math.ceil(n / 7));
+      const { groups, series, max } = m.chart, n = groups.length, color = { inc: C.success, exp: C.danger };
+      // مفتاح الألوان
+      let lx = R - 28;
+      for (const s of series) {
+        ctx.fillStyle = color[s.key]; roundRect(ctx, lx - 18, y + 26, 18, 18, 5, true);
+        text(ctx, s.label, lx - 28, y + 43, font(23), C.muted);
+        lx -= 28 + ctx.measureText(s.label).width + 32;
+      }
+      const area = { x: L + 28, w: inner - 56, top: y + 72, bottom: y + ch - 62 };
+      const slot = area.w / n, bw = Math.max(4, Math.min(44, (slot * 0.62) / series.length)), step = Math.ceil(n / 7);
       ctx.strokeStyle = C.sep; ctx.lineWidth = 2;
       ctx.beginPath(); ctx.moveTo(area.x, area.bottom + 1); ctx.lineTo(area.x + area.w, area.bottom + 1); ctx.stroke();
-      // الزمن من اليسار (الأقدم) إلى اليمين (الأحدث) كما في شاشة التطبيق
-      bars.forEach((b, i) => {
-        const cx = area.x + slot * i + slot / 2;
-        const h = Math.max(3, (b.value / max) * (area.bottom - area.top));
-        ctx.fillStyle = b.cur ? C.accent : C.accentSoft;
-        roundRect(ctx, cx - bw / 2, area.bottom - h, bw, h, Math.min(8, bw / 2), true);
-        if ((n - 1 - i) % step === 0) text(ctx, b.label, cx, area.bottom + 42, font(22), C.muted, 'center');
+      // الزمن من اليمين (الأقدم) إلى اليسار (الأحدث) كما في شاشة التطبيق
+      groups.forEach((g, i) => {
+        const cx = area.x + area.w - slot * i - slot / 2, full = series.length * bw + (series.length - 1) * 4;
+        series.forEach((s, k) => {
+          if (!g[s.key]) return;
+          const h = Math.max(3, (g[s.key] / max) * (area.bottom - area.top));
+          ctx.fillStyle = color[s.key];
+          roundRect(ctx, cx + full / 2 - bw - k * (bw + 4), area.bottom - h, bw, h, Math.min(6, bw / 2), true);
+        });
+        if (i % step === 0) text(ctx, g.label, cx, area.bottom + 42, font(22), C.muted, 'center');
       });
     }
     y += ch + 28;
@@ -98,12 +137,15 @@ function layout(ctx, m, draw) {
   // الأقسام: الترتيب، التفاصيل، المحذوفات
   for (const s of m.sections) {
     if (!s.rows.length) continue;
+    breaks?.push(y);
     y = head(ctx, s.title, s.total, s.tone, y, draw);
     const rh = 104, more = s.more ? 64 : 0, h = s.rows.length * rh + more;
+    if (breaks) s.rows.forEach((_, i) => { if (i) breaks.push(y + i * rh); });
     if (draw) {
       card(ctx, L, y, inner, h);
       s.rows.forEach((r, i) => {
         const ry = y + i * rh;
+        if (win && (ry + rh < win[0] || ry > win[1])) return;
         if (i) { ctx.fillStyle = C.sep; ctx.fillRect(L + 28, ry, inner - 28, 2); }
         const valW = 300;
         const color = r.strike || r.tone === 'out' ? C.danger : r.tone === 'in' ? C.success : C.text;
