@@ -349,7 +349,22 @@ body.no-moves .tabbar a[data-tab="moves"] { display: none; }
 .form-actions [data-more] { flex: 1 0 100%; }
 
 /* رأس الصفحة ثابت عند النزول (الشريط والعنوان)، ويغطي منطقة الساعة في الآيفون */
-.page-head, .home-top { position: sticky; top: 0; z-index: 5; margin-top: calc(-1 * var(--safe-top)); padding-top: var(--safe-top);
+.page-head, .home-pin { position: sticky; top: 0; z-index: 5; margin-top: calc(-1 * var(--safe-top)); padding-top: var(--safe-top);
   background: color-mix(in srgb, var(--bg) 94%, transparent); -webkit-backdrop-filter: saturate(180%) blur(20px); backdrop-filter: saturate(180%) blur(20px); }
 .page-head .nav { position: static; background: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
-.home-top { margin-inline: -16px; padding: calc(var(--safe-top) + 8px) 16px 0; }
+.home-pin { margin-inline: -16px; padding: var(--safe-top) 16px 12px; margin-bottom: 4px; }
+.home-pin .home-top { padding: 8px 0 0; }
+.home-pin .home-hero { padding: 8px 0 12px; }
+.home-pin .slip { margin-bottom: 0; }
+.pin-more { max-width: 720px; margin: 0 auto; padding: 0 16px 10px; }
+.pin-more > * { margin-bottom: 8px; } .pin-more > :last-child { margin-bottom: 0; }
+/* الشاشات القصيرة: مسافات أصغر حتى يبقى مكان للقائمة */
+@media (max-height: 760px) {
+  .home-pin .slip { padding: 14px 16px; } .home-pin .slip-amount { margin-top: 2px; font-size: 32px; } .home-pin .slip-cut { margin: 12px -16px 10px; }
+  .home-pin .home-title { font-size: 22px; } .home-pin .home-date { margin: 0; font-size: 13px; }
+}
+/* الجوال بالعرض أو نافذة قصيرة جداً: الجزء العلوي يتحرك مع الصفحة وإلا غطّاها */
+@media (max-height: 540px) { .home-pin, .page-head:has(.pin-more) { position: static; } }
+/* المبالغ الكبيرة تظهر كاملة في البطاقات الثابتة */
+#moveStats .stat { padding-inline: 10px; }
+#moveStats .stat b, .home-pin .slip-stub b { font-size: clamp(11px, 3.2vw, 16px); }

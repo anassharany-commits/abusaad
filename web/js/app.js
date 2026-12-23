@@ -61,13 +61,15 @@ async function render() {
 }
 
 // ---------------------------------------------------------------- مكوّنات
-const navBar = ({ back, title, actions = '' }) => `
+/** below: ما يثبت تحت العنوان عند النزول (البحث، الفلاتر، المجاميع). */
+const navBar = ({ back, title, actions = '', below = '' }) => `
   <div class="page-head">
   <header class="nav">
     <div class="nav-side">${back ? `<a class="nav-btn" href="${back[0]}">${icon('back', 22)}<span>${esc(back[1])}</span></a>` : syncBadge()}</div>
     <div class="nav-side end">${actions}</div>
   </header>
   <h1 class="large-title">${esc(title)}</h1>
+  ${below ? `<div class="pin-more">${below}</div>` : ''}
   </div>`;
 
 const syncBadge = () => `<button class="sync-badge" data-act="syncTap" aria-label="حالة النسخ الاحتياطي"></button>`;
@@ -130,6 +132,7 @@ function vHome() {
   const signed = (v, sign) => `<bdi dir="ltr">${v ? sign + ' ' : ''}</bdi>${money(v)}`;
   return `
   <div class="home">
+    <div class="home-pin">
     <header class="home-top">
       <span class="brand"><img src="icons/icon-192.png" alt="" width="28" height="28">${APP_NAME}</span>
       <span class="home-top-end">${syncBadge()}</span>
@@ -138,8 +141,6 @@ function vHome() {
       <h1 class="home-title">${esc(data.meta.org || 'الصندوق')}</h1>
       <p class="home-date">${esc(now.toLocaleDateString(`ar-u-ca-gregory-nu-${settings.digits}`, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }))}</p>
     </section>
-    ${ledgerBanner()}
-
     ${can.viewEntries || can.reports ? `<section class="slip" aria-label="رصيد الصندوق">
       <div class="slip-head"><span>رصيد الصندوق الآن</span><span class="slip-no">${num(day.count)} حركة اليوم</span></div>
       ${can.viewEntries ? `<b class="slip-amount ${bal < 0 ? 'neg' : ''}">${money(bal)}</b>` : ''}
@@ -150,6 +151,8 @@ function vHome() {
         <div><span>صافي ${esc(rep.label(m, 'month'))}</span><b class="${month.net < 0 ? 'tone-danger' : ''}">${money(month.net)}</b></div>
       </div>` : ''}
     </section>` : ''}
+    </div>
+    ${ledgerBanner()}
 
     ${hasEntryBar() ? `<div class="home-actions">${Object.keys(KIND_UI).filter((k) => can.addKind(k)).map((k) =>
       `<button class="home-action ${k}" data-act="newEntry" data-kind="${k}"><span class="act-ic">${icon(KIND_UI[k].ic, 22)}</span>
@@ -182,12 +185,13 @@ const seg = (key, opts) => `<div class="seg" role="tablist">${opts.map(([v, l]) 
 
 function vMoves() {
   const since = acct.viewSince();
-  return navBar({ title: 'الحركات' }) + `
-  <div class="page ${hasEntryBar() ? 'with-bottom' : ''}">
-    ${since ? `<div class="note">${icon('lock', 20)}<div class="sm">تظهر لك حركات آخر ${num(acct.RECENT_DAYS)} يوماً فقط حسب صلاحيتك.</div></div>` : ''}
+  return navBar({ title: 'الحركات', below: `
     <label class="search">${icon('search', 18)}<input id="search" type="search" placeholder="بحث: اسم، بند، ملاحظة، رقم، مبلغ" value="${esc(ui.search)}" autocomplete="off"></label>
     ${seg('mkind', [['all', 'الكل'], ['receipt', 'الاستلام'], ['expense', 'الصرف']])}
     ${since ? '' : seg('mper', [['today', 'اليوم'], ['week', 'الأسبوع'], ['month', 'الشهر'], ['all', 'الكل']])}
+    <div class="stats3" id="moveStats"></div>` }) + `
+  <div class="page ${hasEntryBar() ? 'with-bottom' : ''}">
+    ${since ? `<div class="note">${icon('lock', 20)}<div class="sm">تظهر لك حركات آخر ${num(acct.RECENT_DAYS)} يوماً فقط حسب صلاحيتك.</div></div>` : ''}
     <div id="moveList"></div>
   </div>
   ${entryBar()}`;
@@ -210,12 +214,10 @@ function renderMoveList() {
   for (const e of es) { if (!days.has(e.date)) days.set(e.date, []); days.get(e.date).push(e); }
   const dayNet = (items) => { const r = rep.summarize(items, '0000', null); return `<b class="mono ${r.net < 0 ? 'tone-danger' : ''}">${money(r.net)}</b>`; };
 
-  box.innerHTML = `<div class="stats3">
-      ${stat('المقبوضات', s.inc, `${num(s.nIn)} سند`, 'tone-success')}
+  $('#moveStats').innerHTML = `${stat('المقبوضات', s.inc, `${num(s.nIn)} سند`, 'tone-success')}
       ${stat('المصروفات', s.exp, `${num(s.nOut)} قيد`, 'tone-danger')}
-      ${stat('الصافي', s.net, '', s.net < 0 ? 'tone-danger' : '')}
-    </div>
-    ${es.length ? [...days].map(([day, items]) => `
+      ${stat('الصافي', s.net, '', s.net < 0 ? 'tone-danger' : '')}`;
+  box.innerHTML = `${es.length ? [...days].map(([day, items]) => `
     <div class="sec-head"><span>${fmtDate(day)}</span>${dayNet(items)}</div>
     <div class="group">${items.map(moveRow).join('')}</div>`).join('')
     : q ? empty('search', 'لا نتائج', `لا توجد حركة تطابق «${esc(q)}».`)
@@ -560,20 +562,21 @@ function vReports() {
   return navBar({
     title: 'التقارير',
     actions: `<button class="nav-btn" data-act="shareMenu" aria-label="مشاركة">${icon('share', 22)}</button>`,
-  }) + `
-  <div class="page">
+    below: `
     ${seg('source', [['real', 'البيانات الحقيقية'], ['demo', 'معاينة بيانات تجريبية']])}
-    ${isDemo() ? `<div class="note">${icon('eye', 20)}<div class="sm">أرقام وأسماء وهمية لمعاينة شكل التقرير. لا تُحفظ ولا تختلط ببيانات صندوقك.</div></div>` : ''}
     ${seg('period', [['day', 'يومي'], ['week', 'أسبوعي'], ['month', 'شهري'], ['custom', 'فترة محددة']])}
     ${scopeSelect()}
     ${ui.period === 'day' ? `<div class="group"><label class="field"><span>اليوم</span><input type="date" data-act="setDay" value="${ui.day}" max="${today()}"></label></div>` : ''}
+    ${shifter}`,
+  }) + `
+  <div class="page">
+    ${isDemo() ? `<div class="note">${icon('eye', 20)}<div class="sm">أرقام وأسماء وهمية لمعاينة شكل التقرير. لا تُحفظ ولا تختلط ببيانات صندوقك.</div></div>` : ''}
     ${ui.period === 'custom' ? `<div class="group">
       <label class="field"><span>من تاريخ</span><input type="date" data-act="setRange" data-key="from" value="${ui.from}" max="${ui.to}"></label>
       <label class="field"><span>إلى تاريخ</span><input type="date" data-act="setRange" data-key="to" value="${ui.to}" min="${ui.from}"></label>
     </div>
     <div class="chips">${[['week', `آخر ${num(7)} أيام`], ['month', 'هذا الشهر'], ['lastMonth', 'الشهر الماضي'], ['year', 'هذه السنة']]
       .map(([v, l]) => `<button class="chip" data-act="rangePreset" data-val="${v}">${l}</button>`).join('')}</div>` : ''}
-    ${shifter}
     <div class="export-bar">
       <button class="btn share-img" data-act="shareImage">${icon('share', 18)} مشاركة التقرير كصورة</button>
       <button class="btn share-img" data-act="exportPdf" aria-label="تصدير PDF">PDF</button>
@@ -1533,7 +1536,7 @@ const actions = {
     if (!shared()) cloud.sharedWithMe().then(render).catch(() => {});
     toast(cloud.STATUS[cloud.state.status][0], cloud.state.status === 'ok' ? 'ok' : '');
   },
-  seg: (el) => { ui[el.dataset.key] = el.dataset.val; if (el.dataset.key === 'period') ui.offset = 0; render(); },
+  seg: (el) => { ui[el.dataset.key] = el.dataset.val; if (el.dataset.key === 'period') ui.offset = 0; render(); window.scrollTo(0, 0); },
   shift: (el) => { ui.offset = Math.min(0, ui.offset + Number(el.dataset.val)); render(); },
   newEntry: (el) => entryForm(el.dataset.kind || 'receipt'),
   viewEntry: (el) => { const e = data.entries.find((x) => x.id === el.dataset.id); if (e) entryView(e); },
@@ -1661,7 +1664,7 @@ document.addEventListener('change', (e) => {
   changeActions[el?.dataset.act]?.(el);
 });
 document.addEventListener('input', (e) => {
-  if (e.target.id === 'search') { ui.search = e.target.value; renderMoveList(); }
+  if (e.target.id === 'search') { ui.search = e.target.value; renderMoveList(); window.scrollTo(0, 0); }
 });
 
 // ---------------------------------------------------------------- شاشة الدخول
