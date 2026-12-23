@@ -347,3 +347,9 @@ body.no-moves .tabbar a[data-tab="moves"] { display: none; }
 .edit-line { display: block; font-size: 14px; }
 .form-actions { flex-wrap: wrap; }
 .form-actions [data-more] { flex: 1 0 100%; }
+
+/* رأس الصفحة ثابت عند النزول (الشريط والعنوان)، ويغطي منطقة الساعة في الآيفون */
+.page-head, .home-top { position: sticky; top: 0; z-index: 5; margin-top: calc(-1 * var(--safe-top)); padding-top: var(--safe-top);
+  background: color-mix(in srgb, var(--bg) 94%, transparent); -webkit-backdrop-filter: saturate(180%) blur(20px); backdrop-filter: saturate(180%) blur(20px); }
+.page-head .nav { position: static; background: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
+.home-top { margin-inline: -16px; padding: calc(var(--safe-top) + 8px) 16px 0; }

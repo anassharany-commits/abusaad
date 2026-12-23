@@ -159,9 +159,13 @@ export async function allCats() {
 
 /** مفتاح مقارنة الأسماء لمنع التكرار (يتجاهل المسافات والتشكيل، ويوحّد أ/إ/آ وى/ي وة/ه). */
 export const nameKey = (s) => String(s ?? '').normalize('NFKC').toLowerCase()
-  .replace(/[ً-ٰٟـ]/g, '')
+  .replace(/[\u064B-\u065F\u0670\u0640]/g, '')
   .replace(/[أإآٱ]/g, 'ا').replace(/ى/g, 'ي').replace(/ة/g, 'ه')
   .replace(/\s+/g, ' ').trim();
+
+/** مفتاح البحث: مثل nameKey، ويتجاهل الهمزة أينما كانت (ؤ ئ ء) ويوحّد الأرقام ٠-٩ مع 0-9. */
+export const searchKey = (s) => nameKey(String(s ?? '').replace(/[٠-٩]/g, (d) => d.charCodeAt(0) - 0x0660))
+  .replace(/ؤ/g, 'و').replace(/ئ/g, 'ي').replace(/ء/g, '');
 
 /** إضافة بند جديد أو إعادة تسميته. */
 export async function saveCat({ id, name, type }) {

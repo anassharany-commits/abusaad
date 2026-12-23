@@ -62,11 +62,13 @@ async function render() {
 
 // ---------------------------------------------------------------- مكوّنات
 const navBar = ({ back, title, actions = '' }) => `
+  <div class="page-head">
   <header class="nav">
     <div class="nav-side">${back ? `<a class="nav-btn" href="${back[0]}">${icon('back', 22)}<span>${esc(back[1])}</span></a>` : syncBadge()}</div>
     <div class="nav-side end">${actions}</div>
   </header>
-  <h1 class="large-title">${esc(title)}</h1>`;
+  <h1 class="large-title">${esc(title)}</h1>
+  </div>`;
 
 const syncBadge = () => `<button class="sync-badge" data-act="syncTap" aria-label="حالة النسخ الاحتياطي"></button>`;
 
@@ -198,8 +200,8 @@ function renderMoveList() {
   const t = today();
   const from = since || { today: t, week: rep.currentRange('week').from, month: rep.currentRange('month').from, all: '0000' }[ui.mper];
   const q = ui.search.trim();
-  const qn = parseNumber(q);
-  const match = (e) => !q || [e.party, e.note, catName(e)].some((x) => String(x || '').includes(q))
+  const qn = parseNumber(q), k = db.searchKey(q);
+  const match = (e) => !k || [e.party, e.note, catName(e)].some((x) => db.searchKey(x).includes(k))
     || (qn && (Number(e.no) === qn || e.amount === toMinor(qn)));
   const es = data.entries.filter((e) => e.date >= from && (ui.mkind === 'all' || e.kind === ui.mkind) && match(e))
     .sort((a, b) => b.date.localeCompare(a.date) || b.createdAt - a.createdAt);
@@ -261,7 +263,7 @@ function vPeople() {
   </div>`;
 }
 function peopleListHtml(owe, rest, q = '') {
-  const k = db.nameKey(q), f = (rs) => (k ? rs.filter((r) => db.nameKey(r.person.name).includes(k)) : rs);
+  const k = db.searchKey(q), f = (rs) => (k ? rs.filter((r) => db.searchKey(r.person.name).includes(k)) : rs);
   const a = f(owe), b = f(rest);
   if (!a.length && !b.length) return q ? empty('search', 'لا نتائج', `لا يوجد شخص باسم «${esc(q)}».`)
     : empty('users', 'لا يوجد أشخاص بعد', can.manage ? 'أضف شخصاً من زر ＋ بالأعلى، أو من «قيد صرف» ← صُرف إلى ← شخص جديد.' : '');
