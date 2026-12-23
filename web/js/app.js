@@ -225,7 +225,7 @@ const dateMismatch = (e) => !!e.by && !!e.createdAt && e.date !== ymd(new Date(e
 
 function moveRow(e, withDate = false) {
   const K = KIND_UI[e.kind] || KIND_UI.receipt;
-  const sub = [dateMismatch(e) && 'تاريخ مختلف عن وقت الإدخال', withDate && (e.date === today() ? 'اليوم' : fmtDate(e.date, { day: 'numeric', month: 'short' })), e.party, purposeName(e), methodName(e), e.note].filter(Boolean).map(esc).join(' · ');
+  const sub = [dateMismatch(e) && 'تاريخ مختلف عن وقت الإدخال', withDate && (e.date === today() ? 'اليوم' : fmtDate(e.date, { day: 'numeric', month: 'short' })), e.party, purposeName(e), methodName(e), e.edits?.length && 'معدّل', e.note].filter(Boolean).map(esc).join(' · ');
   return `<button class="row" data-act="viewEntry" data-id="${e.id}">
     <span class="${K.tone}">${icon(K.ic, 26)}</span>
     <span class="grow"><span class="title">${esc(catName(e))}${noTag(e)}</span>${sub ? `<span class="muted xs">${sub}</span>` : ''}</span>
@@ -902,9 +902,9 @@ const LIMIT_OPTS = [[1, '1'], [3, '3'], [5, '5'], [10, '10'], [20, '20'], [50, '
 function limitsText(p) {
   return `${p.limit < 0 ? 'بلا حد يومي' : `حد ${num(p.limit)} يومياً`}`;
 }
-const CAP_ORDER = ['view', 'receipt', 'expense', 'reports'];
+const CAP_ORDER = ['view', 'receipt', 'expense', 'edit', 'reports'];
 const capsBox = (p) => {
-  const on = (k) => (k === 'view' ? p.view : k === 'reports' ? p.reports : p.kinds.includes(k));
+  const on = (k) => (k === 'view' ? p.view : k === 'reports' || k === 'edit' ? p[k] : p.kinds.includes(k));
   const all = CAP_ORDER.every(on);
   return `<div class="group">
     <label class="row radio"><input type="checkbox" data-all ${all ? 'checked' : ''}><span class="grow"><b>كل الصلاحيات</b><span class="muted xs">تحديد كل الصلاحيات دفعة واحدة</span></span></label>
@@ -961,7 +961,7 @@ function userForm(email = '') {
     refresh();
     const readPerms = () => {
       const on = new Set(caps().filter((x) => x.checked).map((x) => x.value));
-      return { view: on.has('view'), reports: on.has('reports'), kinds: ['receipt', 'expense'].filter((k) => on.has(k)),
+      return { view: on.has('view'), reports: on.has('reports'), kinds: ['receipt', 'expense'].filter((k) => on.has(k)), edit: on.has('edit'),
         limit: Number(f.limit.value) };
     };
     f.oninput = () => { err.hidden = true; };
@@ -971,6 +971,7 @@ function userForm(email = '') {
       if (!cloud.validEmail(mail)) return fail('اكتب بريداً صحيحاً.');
       if (!editing && usersCache[mail]) return fail('هذا المستخدم مضاف مسبقاً.');
       const perms = readPerms();
+      if (perms.edit && !perms.kinds.length) return fail('التعديل يخص ما يسجّله المستخدم بنفسه، فاختر معه إضافة سند استلام أو قيد صرف.');
       if (!perms.view && !perms.reports && !perms.kinds.length) return fail('اختر صلاحية واحدة على الأقل.');
       const text = acct.capsText(perms) + (perms.kinds.length ? `\n${limitsText(perms)}` : '');
       if (!editing && !(await confirmBox('إضافة مستخدم؟', `${mail}\nالصلاحيات: ${text}\n\nسيرى بيانات صندوقك عند دخوله بهذا البريد.`, 'إضافة'))) return;
@@ -1110,7 +1111,14 @@ async function loadCloudList() {
 }
 
 // ---------------------------------------------------------------- النوافذ المنبثقة
-function sheet(html, mount) {
+/** host = {wrap, close}: يعيد استخدام نافذة مفتوحة بمحتوى جديد بدل فتح أخرى. */
+function sheet(html, mount, host = null) {
+  if (host) {
+    const box = $('.sheet', host.wrap);
+    box.innerHTML = html; box.scrollTop = 0;
+    mount?.(host.wrap, host.close);
+    return host.close;
+  }
   const wrap = document.createElement('div');
   wrap.className = 'sheet-wrap';
   wrap.innerHTML = `<div class="sheet" role="dialog" aria-modal="true">${html}</div>`;
@@ -1149,62 +1157,70 @@ export function toast(msg, tone = '') {
 }
 
 /**
- * حركة جديدة، ولا تُعدَّل بعد الحفظ. التاريخ والوقت = لحظة الإدخال، ولا يُغيَّران.
+ * حركة جديدة، أو تعديل حركة (entry). التاريخ والوقت = لحظة الإدخال الأولى، ولا يُغيَّران حتى عند التعديل.
  *  - kind = 'receipt' سند استلام: مبلغ يدخل الصندوق (البند، استلمنا من [اختياري]، طريقة الدفع).
  *    إذا كان «استلمنا من» شخصاً من القائمة يمكن تسجيل المبلغ سداداً لسلفته.
  *  - kind = 'expense' قيد صرف: مبلغ يخرج من الصندوق (البند، صُرف إلى [شخص من القائمة] ونوع الصرف).
+ *  - batch: ما سُجّل للتو من نفس النافذة بزر «حفظ وإضافة آخر»، و host نافذته.
  */
-function entryForm(kind = 'receipt') {
+function entryForm(kind = 'receipt', entry = null, batch = [], host = null) {
   const K = KIND_UI[kind];
-  if (!can.addKind(kind)) { toast('ليست لديك صلاحية لهذا الإدخال', 'bad'); return; }
-  const limit = db.dailyLimit();
+  if (entry ? !can.editEntry(entry) : !can.addKind(kind)) { toast('ليست لديك صلاحية لهذا الإدخال', 'bad'); return; }
+  const limit = entry ? Infinity : db.dailyLimit();
   const me = acct.current()?.email || '';
-  const cats = data.cats.filter((c) => c.type === kind && !c.hidden);
+  const cats = data.cats.filter((c) => c.type === kind && (!c.hidden || c.id === entry?.catId));
   if (!cats.length) { toast('لا توجد بنود ظاهرة لهذا النوع. أضف بنداً من الإعدادات ← البنود.', 'bad'); return; }
   const recent = data.entries.filter((e) => e.kind === kind).sort((a, b) => b.createdAt - a.createdAt);
-  const lastMethod = recent[0]?.method || 'cash';
-  const ledger = new Map(ledgerOf().map((r) => [r.person.id, r]));
+  const lastMethod = (entry || recent[0])?.method || 'cash';
+  const others = data.entries.filter((e) => e.id !== entry?.id);   // عند التعديل: المديونية بدون هذه الحركة
+  const ledger = new Map(rep.peopleLedger(others, data.people).map((r) => [r.person.id, r]));
   const owes = (id) => ledger.get(id)?.outstanding || 0;
   const people = data.people;
   const personField = kind === 'expense'
     ? `<label class="field"><span>صُرف إلى</span><select name="person">
-        <option value="">— بدون —</option>${people.map((p) => `<option value="${esc(p.id)}">${esc(p.name)}${owes(p.id) > 0 ? ` (عليه ${money(owes(p.id))})` : ''}</option>`).join('')}
+        <option value="">${esc((!entry?.personId && entry?.party) || '— بدون —')}</option>${people.map((p) => `<option value="${esc(p.id)}" ${p.id === entry?.personId ? 'selected' : ''}>${esc(p.name)}${owes(p.id) > 0 ? ` (عليه ${money(owes(p.id))})` : ''}</option>`).join('')}
         ${can.manage ? '<option value="__new">＋ شخص جديد…</option>' : ''}</select></label>
       <label class="field" data-new-person hidden><span>اسم الشخص <b class="tone-danger">*</b></span><input name="newName" placeholder="الاسم الكامل" autocomplete="off" dir="rtl"></label>
       <label class="field" data-purpose hidden><span>نوع الصرف <b class="tone-danger">*</b></span><select name="purpose">
-        <option value="">اختر…</option>${Object.entries(db.PURPOSES).map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select></label>`
-    : `<label class="field"><span>استلمنا من</span><input name="party" list="partyList" placeholder="اختياري" autocomplete="off" dir="rtl"></label>
+        <option value="">اختر…</option>${Object.entries(db.PURPOSES).map(([v, l]) => `<option value="${v}" ${v === entry?.purpose ? 'selected' : ''}>${l}</option>`).join('')}</select></label>`
+    : `<label class="field"><span>استلمنا من</span><input name="party" value="${esc(entry?.party)}" list="partyList" placeholder="اختياري" autocomplete="off" dir="rtl"></label>
       <datalist id="partyList">${[...new Set([...people.map((p) => p.name), ...recent.map((e) => e.party).filter(Boolean)])].slice(0, 80)
         .map((p) => `<option value="${esc(p)}"></option>`).join('')}</datalist>
       <label class="row radio" data-repay hidden><input type="checkbox" name="repay"><span class="grow">سداد سلفة<span class="muted xs" data-repay-note></span></span></label>`;
   sheet(`<form class="form" novalidate>
-    <div class="sheet-nav center-title"><b class="${K.tone}">${icon(K.ic, 20)} ${K.title}</b></div>
+    <div class="sheet-nav center-title"><b class="${K.tone}">${icon(K.ic, 20)} ${entry ? `تعديل ${K.title}${entry.no ? ` رقم ${num(entry.no)}` : ''}` : K.title}</b></div>
+    ${batch.length ? `<div class="sec-head"><span>سُجّل الآن (${num(batch.length)})</span><b class="mono ${K.tone}">${money(batch.reduce((t, x) => t + x.amount, 0))}</b></div>
+    <div class="group">${batch.slice(-3).reverse().map((x) => `<div class="row"><span class="${K.tone}">${icon('circle-check', 18)}</span>
+      <span class="grow"><span class="title">${esc(x.cat)}${noTag(x)}</span>${x.sub ? `<span class="muted xs">${esc(x.sub)}</span>` : ''}</span><b class="mono">${money(x.amount)}</b></div>`).join('')}${batch.length > 3 ? `<div class="row muted sm">و ${num(batch.length - 3)} قبلها</div>` : ''}</div>
+    <div class="sec-head"><span>${kind === 'expense' ? 'قيد جديد' : 'سند جديد'}</span></div>` : ''}
     <div class="group">
-      <div class="row"><span class="grow">التاريخ والوقت</span><b class="tone-accent" data-now>${fmtDateTime(Date.now())}</b></div>
+      <div class="row"><span class="grow">التاريخ والوقت</span>${entry ? `<span class="muted">${fmtDateTime(entry.createdAt)}</span>` : `<b class="tone-accent" data-now>${fmtDateTime(Date.now())}</b>`}</div>
     </div>
     <div class="day-note" data-day-note hidden></div>
     <div class="sec-head"><span>التفاصيل</span></div>
     <div class="group">
       <label class="field"><span>البند <b class="tone-danger">*</b></span><select name="cat">
-        <option value="">اختر البند…</option>${cats.map((c) => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')}</select></label>
+        <option value="">اختر البند…</option>${cats.map((c) => `<option value="${esc(c.id)}" ${c.id === entry?.catId ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></label>
       ${personField}
       <label class="field"><span>طريقة الدفع</span><select name="method">${Object.entries(db.METHODS).map(([v, l]) => `<option value="${v}" ${v === lastMethod ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
     </div>
     <div class="day-note" data-owe-note hidden></div>
     <div class="sec-head"><span>المبلغ</span></div>
-    <div class="group"><label class="field"><span>المبلغ (ريال) <b class="tone-danger">*</b></span><input name="amount" inputmode="decimal" placeholder="أكبر من 0" autocomplete="off"></label></div>
+    <div class="group"><label class="field"><span>المبلغ (ريال) <b class="tone-danger">*</b></span><input name="amount" value="${entry ? entry.amount / 100 : ''}" inputmode="decimal" placeholder="أكبر من 0" autocomplete="off"></label></div>
     <div class="sec-head"><span>ملاحظات / البيان</span></div>
-    <div class="group"><label class="field col"><textarea name="note" rows="2" placeholder="اختياري"></textarea></label></div>
-    <p class="foot">${icon('lock', 14)} يُسجَّل ${K.unit} بتاريخ ووقت الإدخال تلقائياً، وبعد الحفظ لا يمكن تعديله، ويمكن حذفه فقط.${Number.isFinite(limit) ? ` الحد ${num(limit)} ${K.many} لك في اليوم.` : ''}</p>
+    <div class="group"><label class="field col"><textarea name="note" rows="2" placeholder="اختياري">${esc(entry?.note)}</textarea></label></div>
+    <p class="foot">${icon('lock', 14)} ${entry ? 'الرقم والتاريخ والوقت لا تتغير. يُحفظ أثر التعديل: من عدّل، ومتى، وما الذي تغيّر.' : `يُسجَّل ${K.unit} بتاريخ ووقت الإدخال تلقائياً، ولا يمكن تغييرهما.`}${Number.isFinite(limit) ? ` الحد ${num(limit)} ${K.many} لك في اليوم.` : ''}</p>
     <p class="err" hidden></p>
     <div class="form-actions">
-      <button type="submit" class="btn ${K.btn}" data-save>${K.save}</button>
-      <button type="button" class="btn" data-close>إلغاء</button>
+      ${entry ? '' : `<button type="button" class="btn wide share-img" data-more>${icon('plus', 18)} حفظ وإضافة ${kind === 'expense' ? 'قيد' : 'سند'} آخر</button>`}
+      <button type="submit" class="btn ${K.btn}" data-save>${entry ? 'حفظ التعديل' : batch.length ? 'حفظ وإنهاء' : K.save}</button>
+      <button type="button" class="btn" data-close>${batch.length ? 'إنهاء' : 'إلغاء'}</button>
     </div></form>`, (w, close) => {
-    const f = $('form', w), err = $('.err', w), note = $('[data-day-note]', w), oweNote = $('[data-owe-note]', w), save = $('[data-save]', w);
+    const f = $('form', w), err = $('.err', w), note = $('[data-day-note]', w), oweNote = $('[data-owe-note]', w), save = $('[data-save]', w), moreBtn = $('[data-more]', w);
+    const lock = (on) => { save.disabled = on; if (moreBtn) moreBtn.disabled = on; };
     $('[data-close]', w).onclick = close;
     // الوقت المعروض يتحدّث كل ثانية حتى الحفظ.
-    const clock = setInterval(() => { if (!w.isConnected) { clearInterval(clock); return; } $('[data-now]', w).textContent = fmtDateTime(Date.now()); }, 1000);
+    const clock = entry ? 0 : setInterval(() => { if (!f.isConnected) { clearInterval(clock); return; } $('[data-now]', w).textContent = fmtDateTime(Date.now()); }, 1000);
     const mineToday = () => data.entries.filter((e) => e.date === today() && e.kind === kind && e.by === me).length;
     if (Number.isFinite(limit)) {
       const n = mineToday(), full = n >= limit;
@@ -1212,7 +1228,7 @@ function entryForm(kind = 'receipt') {
       note.className = `day-note ${full ? 'full' : ''}`;
       note.innerHTML = !n ? '' : full ? `${icon('alert', 18)}<span><b>وصلت للحد اليومي:</b> ${num(limit)} ${K.many} اليوم.</span>`
         : `${icon('alert', 18)}<span>سجّلت اليوم ${num(n)} من ${num(limit)} ${K.many}.</span>`;
-      save.disabled = full;
+      lock(full);
     }
     const showOwe = (pid) => {
       const o = pid ? owes(pid) : 0;
@@ -1234,18 +1250,22 @@ function entryForm(kind = 'receipt') {
       const box = $('[data-repay]', w), rn = $('[data-repay-note]', w);
       const refresh = () => {
         const p = matchPerson(), o = p ? owes(p.id) : 0;
-        box.hidden = !(o > 0);
-        if (o > 0) { rn.textContent = `المتبقي على ${p.name}: ${money(o)}`; if (f.cat.value === 'r-advance') f.repay.checked = true; }
+        const keep = entry?.purpose === 'repay' && p?.id === entry.personId;   // سداد مسجّل: يبقى خياره ظاهراً
+        box.hidden = !(o > 0 || keep);
+        if (!box.hidden) { rn.textContent = `المتبقي على ${p.name}: ${money(o)}`; if (f.cat.value === 'r-advance') f.repay.checked = true; }
         else f.repay.checked = false;
       };
       f.party.addEventListener('input', refresh);
       f.party.addEventListener('change', refresh);
       f.cat.addEventListener('change', refresh);
+      if (entry) { refresh(); f.repay.checked = entry.purpose === 'repay'; }
     }
-    setTimeout(() => f.cat.focus(), 300);
+    if (entry && kind === 'expense') f.person.onchange();
+    setTimeout(() => (entry ? f.amount : f.cat).focus(), 300);
     f.oninput = () => { err.hidden = true; };
-    f.onsubmit = async (e) => {
-      e.preventDefault();
+    f.onsubmit = (e) => { e.preventDefault(); submit(false); };
+    if (moreBtn) moreBtn.onclick = () => submit(true);
+    const submit = async (more) => {
       const fail = (m, field) => { err.textContent = m; err.hidden = false; field?.focus(); };
       const text = f.note.value.trim(), catId = f.cat.value, method = f.method.value;
       if (!catId) return fail('اختر البند.', f.cat);
@@ -1261,7 +1281,7 @@ function entryForm(kind = 'receipt') {
             if (same) { f.person.value = same.id; f.person.onchange(); return fail(`«${same.name}» موجود في القائمة، واخترناه لك. تأكد ثم احفظ.`); }
           }
           if (!purpose) return fail('اختر نوع الصرف: سلفة أو مقابل عمل أو سداد مستحقات.', f.purpose);
-        }
+        } else if (entry && !entry.personId) party = entry.party;
       } else {
         party = f.party.value.replace(/\s+/g, ' ').trim();
         const p = matchPerson();
@@ -1273,22 +1293,40 @@ function entryForm(kind = 'receipt') {
       if (v > 1e10) return fail('المبلغ كبير جداً.', f.amount);
       if (purpose === 'repay' && toMinor(v) > owes(personId)
         && !(await confirmBox('المبلغ أكبر من السلفة', `المتبقي على ${data.peopleById.get(personId)?.name}: ${money(owes(personId))}، والمبلغ ${money(toMinor(v))}. هل تريد الحفظ؟`, 'نعم، احفظ'))) return;
+      // تخفيض سلفة إلى أقل مما سُدّد منها (أو نقلها إلى شخص آخر)
+      if (entry?.purpose === 'advance') {
+        const left = owes(entry.personId) + (purpose === 'advance' && personId === entry.personId ? toMinor(v) : 0);
+        if (left < 0 && !(await confirmBox('المسدد أكبر من السلفة', `بعد هذا التعديل يصبح ما سدّده ${entry.party} أكبر من سلفه بمقدار ${money(-left)}. هل تريد الحفظ؟`, 'نعم، احفظ'))) return;
+      }
       // حماية من التكرار: نفس المبلغ والبند اليوم
-      const dup = data.entries.some((x) => x.kind === kind && x.date === today() && x.catId === catId && x.amount === toMinor(v));
+      const dup = !entry && data.entries.some((x) => x.kind === kind && x.date === today() && x.catId === catId && x.amount === toMinor(v));
       if (dup && !(await confirmBox('يوجد مثله مسجل', `اليوم يوجد ${K.title} بنفس البند والمبلغ (${money(toMinor(v))}). هل تريد الحفظ مرة أخرى؟`, 'نعم، احفظ'))) return;
-      save.disabled = true;
+      if (save.disabled) return;
+      lock(true);
       try {
         if (personId === '__new') personId = await db.savePerson({ name: newName });
-        const no = await db.addEntry({ kind, date: today(), amount: v, catId, party, personId, purpose, method, note: text, by: me });
+        const fields = { amount: v, catId, party, personId, purpose, method, note: text, by: me };
+        if (entry) { await db.editEntry(entry.id, fields); close(); toast('حُفظ التعديل', 'ok'); return; }
+        const no = await db.addEntry({ kind, date: today(), ...fields });
         clearInterval(clock);
-        close();
+        if (more) {
+          await load();   // المديونيات والحد اليومي والأشخاص بعد ما حُفظ
+          const who = personId ? data.peopleById.get(personId)?.name : party;
+          entryForm(kind, null, [...batch, { no, amount: toMinor(v), cat: data.catsById.get(catId)?.name, sub: [who, text].filter(Boolean).join(' · ') }], { wrap: w, close });
+        } else close();
         toast(`${K.saved} رقم ${num(no)}`, 'ok');
-      } catch (ex) { save.disabled = false; return fail(ex.message); }
+      } catch (ex) { lock(false); return fail(ex.message); }
     };
-  });
+  }, host);
 }
 
-/** عرض الحركة (للقراءة فقط) مع خيار الحذف النهائي للمالك. */
+/** سجل تعديلات الحركة، من الأحدث. */
+const editsHtml = (entry) => (!entry.edits?.length ? '' : `<div class="sec-head"><span>سجل التعديلات (${num(entry.edits.length)})</span></div>
+    <div class="group">${[...entry.edits].reverse().map((x) => `<div class="row"><span class="grow">${(x.changes || []).map((c) =>
+      `<span class="edit-line">${esc(c.f)}: <span class="muted">من</span> ${esc(c.a)} <span class="muted">إلى</span> ${esc(c.b)}</span>`).join('')}
+      <span class="muted xs">${fmtDateTime(x.at)}${x.by ? ` · <bdi dir="ltr">${esc(x.by)}</bdi>` : ''}</span></span></div>`).join('')}</div>`);
+
+/** عرض الحركة، مع التعديل (حسب الصلاحية) والحذف النهائي للمالك. */
 function entryView(entry) {
   const K = KIND_UI[entry.kind] || KIND_UI.receipt;
   sheet(`<div class="form">
@@ -1309,10 +1347,13 @@ function entryView(entry) {
       ${entry.note ? `<div class="row"><span class="grow">ملاحظات<span class="muted xs">${esc(entry.note)}</span></span></div>` : ''}
       ${entry.by ? `<div class="row"><span class="grow">سجّله</span><span class="muted xs" dir="ltr">${esc(entry.by)}</span></div>` : ''}
     </div>
-    <p class="foot">${icon('lock', 14)} ${K.unit} مقفل ولا يمكن تعديله.</p>
+    ${editsHtml(entry)}
+    ${can.editEntry(entry) ? `<div class="group"><button type="button" class="row link" data-edit>${icon('edit', 18)}<span class="grow">تعديل ${K.unit}</span></button></div>`
+      : `<p class="foot">${icon('lock', 14)} ${K.unit} للعرض فقط.</p>`}
     ${can.manage && !entry.demo ? `<div class="group"><button type="button" class="row danger" data-del>${icon('trash', 18)}<span class="grow">حذف ${K.unit} نهائياً</span></button></div>` : ''}
   </div>`, (w, close) => {
     $('[data-close]', w).onclick = close;
+    if ($('[data-edit]', w)) $('[data-edit]', w).onclick = () => { close(); entryForm(entry.kind, entry); };
     if ($('[data-del]', w)) $('[data-del]', w).onclick = async () => {
       const ok = await confirmBox(`حذف ${K.unit} نهائياً؟`,
         `لا يمكن استعادة ${K.unit} بعد حذفه.\n${K.title}${entry.no ? ` رقم ${num(entry.no)}` : ''} · ${fmtDate(entry.date)} · ${money(entry.amount)}\nسيظهر في التقارير أنه حُذف مع تفاصيله.`, 'حذف نهائياً', true);
@@ -1691,6 +1732,7 @@ async function boot() {
   cloud.subscribe(updateSyncBadges);
   if (!shared()) await startChoice();
   cloud.start({
+    rejected: (e) => toast(`لم يُقبل تعديل ${KIND_UI[e.kind].title}${e.no ? ` رقم ${num(e.no)}` : ''}، وعادت نسخة المالك.`, 'bad'),
     revoked: (msg) => { acct.setLedger(null); toast(msg, 'bad'); setTimeout(() => { location.hash = '#/'; location.reload(); }, 2500); },
     roleChanged: () => render(),
   });

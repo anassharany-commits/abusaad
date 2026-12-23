@@ -176,8 +176,9 @@ async function push(L) {
       await db.outboxDone(items);
       continue;
     }
-    // المستخدم المضاف: يرفع الحركات الجديدة فقط، كل واحدة مرة واحدة (إنشاء لا تعديل).
+    // المستخدم المضاف: يرفع حركاته الجديدة (إنشاء مرة واحدة)، وتعديلاته على ما سجّله.
     for (const it of items) {
+      if (it.rec?.edits?.length && it.col === 'entries' && await pushEdit(L, it)) continue;
       const allowed = it.rec && it.col === 'entries' && acct.can.addEntry;
       if (allowed) {
         try { await commit([toWrite(L, it, { exists: false })]); }
@@ -191,6 +192,30 @@ async function push(L) {
       await db.outboxDone([it]);
     }
   }
+}
+
+/**
+ * رفع تعديل المستخدم المضاف: الحقول القابلة للتعديل فقط.
+ * يعيد false إن لم تكن الحركة على الخادم بعد (تُرفع كجديدة). إن رفضه الخادم (أُلغيت الصلاحية، أو عدّلها المالك
+ * أو حذفها قبله) تعود نسخة الخادم إلى الجهاز، حتى لا تتوقف المزامنة ولا يبقى رقم مختلف.
+ */
+async function pushEdit(L, it) {
+  const path = `/boxes/${L}/entries/${it.id}`;
+  const server = docData(await call(path));
+  if (!server) return false;
+  if (server.updatedAt !== it.rec.updatedAt) {
+    try { await commit([{ ...toWrite(L, it, { exists: true }), updateMask: { fieldPaths: db.EDITABLE } }]); }
+    catch (e) {
+      if (!['FAILED_PRECONDITION', 'NOT_FOUND', 'PERMISSION_DENIED'].includes(e.code)) throw e;
+      const now = docData(await call(path)) || { id: it.id, removed: true };
+      await db.outboxDone([it]);
+      await db.applyRemote('entries', [now]);
+      onRejected?.(it.rec);
+      return true;
+    }
+  }
+  await db.outboxDone([it]);
+  return true;
 }
 
 async function pull(L) {
@@ -239,7 +264,7 @@ async function checkMembership() {
 }
 
 // ---------------------------------------------------------------- المنسّق
-let running = false, again = false, timer = null, onRevoked = null, onRoleChange = null;
+let running = false, again = false, timer = null, onRevoked = null, onRoleChange = null, onRejected = null;
 
 export async function syncNow() {
   if (!configured() || !acct.current()) return;
@@ -266,9 +291,9 @@ export async function syncNow() {
 }
 export function schedule(ms = 1500) { clearTimeout(timer); timer = setTimeout(syncNow, ms); }
 
-export function start({ revoked, roleChanged } = {}) {
+export function start({ revoked, roleChanged, rejected } = {}) {
   if (!configured()) return;
-  onRevoked = revoked; onRoleChange = roleChanged;
+  onRevoked = revoked; onRoleChange = roleChanged; onRejected = rejected;
   db.onChange((remote) => { if (!remote) schedule(); });
   setInterval(() => { if (document.visibilityState === 'visible') syncNow(); }, 60_000);
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') schedule(300); });

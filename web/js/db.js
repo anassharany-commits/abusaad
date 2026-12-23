@@ -286,11 +286,8 @@ export async function ensureNumbers() {
   return true;
 }
 
-/** الحركة بعد إنشائها لا تُعدَّل: هذه الدالة تضيف فقط (وترفض تجاوز الحد اليومي). */
-export async function addEntry({ kind, date, amount, catId, party = '', personId = '', purpose = '', method = 'cash', note = '', by = '' }) {
-  if (!(kind in KINDS)) throw new Error('نوع الإدخال غير معروف.');
-  if (!can.addKind(kind)) throw new Error(NO_PERMISSION);
-  if (date !== ymd(new Date())) throw new Error('تاريخ الحركة هو تاريخ اليوم دائماً.');
+/** يتحقق من حقول الحركة ويعيدها جاهزة للحفظ (المبلغ بالهللات). */
+async function cleanFields(kind, { amount, catId, party = '', personId = '', purpose = '', method = 'cash', note = '' }) {
   if (!(Number(amount) > 0)) throw new Error('المبلغ يجب أن يكون أكبر من صفر.');
   const cat = (await allCats()).find((c) => c.id === catId);
   if (!cat || cat.type !== kind) throw new Error('اختر البند.');
@@ -301,7 +298,16 @@ export async function addEntry({ kind, date, amount, catId, party = '', personId
     party = person.name;
     if (kind === 'expense' && !(purpose in PURPOSES)) throw new Error('اختر نوع الصرف: سلفة أو مقابل عمل أو سداد مستحقات.');
     if (kind === 'receipt' && !(purpose in RECEIPT_PURPOSES)) purpose = 'other';
-  } else purpose = '';
+  }
+  return { amount: toMinor(amount), catId, party: String(party).trim().slice(0, 120), ...(personId ? { personId, purpose } : {}), method, note: String(note).trim() };
+}
+
+/** حركة جديدة (ترفض تجاوز الحد اليومي). */
+export async function addEntry({ kind, date, by = '', ...fields }) {
+  if (!(kind in KINDS)) throw new Error('نوع الإدخال غير معروف.');
+  if (!can.addKind(kind)) throw new Error(NO_PERMISSION);
+  if (date !== ymd(new Date())) throw new Error('تاريخ الحركة هو تاريخ اليوم دائماً.');
+  const rec = await cleanFields(kind, fields);
   const limit = dailyLimit();
   if (Number.isFinite(limit)) {
     const mine = (await allEntries()).filter((e) => e.date === date && e.kind === kind && (!by || e.by === by)).length;
@@ -311,11 +317,34 @@ export async function addEntry({ kind, date, amount, catId, party = '', personId
   await write(['entries'], (tx) => {
     const now = Date.now();
     const id = uuid();
-    tx.objectStore('entries').add({ id, no, kind, date, amount: toMinor(amount), catId, party: String(party).trim().slice(0, 120),
-      ...(personId ? { personId, purpose } : {}), method, note: String(note).trim(), createdAt: now, updatedAt: now, ...(by ? { by } : {}) });
+    tx.objectStore('entries').add({ id, no, kind, date, ...rec, createdAt: now, updatedAt: now, ...(by ? { by } : {}) });
     queue(tx, 'entries', id);
   });
   return no;
+}
+
+/** الحقول التي يغيّرها التعديل. الرقم والنوع والتاريخ والوقت ومن سجّلها لا تتغير أبداً. */
+export const EDITABLE = ['amount', 'catId', 'party', 'personId', 'purpose', 'method', 'note', 'updatedAt', 'edits'];
+
+/** تعديل حركة. كل تعديل يُضاف إلى edits: [{at, by, changes: [{f: الحقل، a: كان، b: أصبح}]}]. */
+export async function editEntry(id, { by = '', ...fields }) {
+  const old = await getEntry(id);
+  if (!old) throw new Error('هذه الحركة لم تعد موجودة.');
+  if (!can.editEntry(old)) throw new Error(NO_PERMISSION);
+  const rec = await cleanFields(old.kind, fields);
+  const cats = new Map((await allCats()).map((c) => [c.id, c.name]));
+  const purposes = { ...PURPOSES, ...RECEIPT_PURPOSES };
+  const show = (e) => [['المبلغ', money2(e.amount)], ['البند', cats.get(e.catId) || '—'], [old.kind === 'expense' ? 'صُرف إلى' : 'استلمنا من', e.party || '—'],
+    [old.kind === 'expense' ? 'نوع الصرف' : 'نوع الاستلام', purposes[e.purpose] || '—'], ['طريقة الدفع', METHODS[e.method] || METHODS.cash], ['ملاحظات', e.note || '—']];
+  const was = show(old);
+  const changes = show(rec).map(([f, b], i) => ({ f, a: was[i][1], b })).filter((c) => c.a !== c.b);
+  if (!changes.length) throw new Error('لم تغيّر شيئاً.');
+  const { personId, purpose, ...base } = old;   // يُحذف الربط القديم، ويضيفه rec إن بقي
+  const now = Date.now();
+  await write(['entries'], (tx) => {
+    tx.objectStore('entries').put({ ...base, ...rec, updatedAt: now, edits: [...(old.edits || []), { at: now, by, changes }] });
+    queue(tx, 'entries', id);
+  });
 }
 
 /** حذف نهائي: لا يمكن استعادة الحركة، ويبقى أثرها في سجل الحذف. */
@@ -340,14 +369,14 @@ const entryOut = (e) => ({
   id: e.id, ...(e.no ? { no: e.no } : {}), kind: e.kind, date: e.date, amount: money2(e.amount), catId: e.catId,
   party: e.party || '', ...(e.personId ? { personId: e.personId, purpose: e.purpose || '' } : {}),
   method: e.method || 'cash', note: e.note || '', ...(e.by ? { by: e.by } : {}),
-  createdAt: iso(e.createdAt), updatedAt: iso(e.updatedAt || e.createdAt),
+  ...(e.edits?.length ? { edits: e.edits } : {}), createdAt: iso(e.createdAt), updatedAt: iso(e.updatedAt || e.createdAt),
 });
 const entryIn = (e) => ({
   id: String(e.id).toLowerCase(), ...(e.no ? { no: Number(e.no) } : {}), kind: e.kind === 'expense' ? 'expense' : 'receipt',
   date: /^\d{4}-\d{2}-\d{2}$/.test(e.date) ? e.date : ymd(new Date(Date.parse(e.date))),
   amount: toMinor(Number(e.amount) || 0), catId: String(e.catId || ''), party: e.party ?? '',
   ...(e.personId ? { personId: String(e.personId), purpose: String(e.purpose || '') } : {}), method: e.method in METHODS ? e.method : 'cash',
-  note: e.note ?? '', ...(e.by ? { by: e.by } : {}), createdAt: parseMs(e.createdAt), updatedAt: parseMs(e.updatedAt, parseMs(e.createdAt)),
+  note: e.note ?? '', ...(e.by ? { by: e.by } : {}), ...(Array.isArray(e.edits) && e.edits.length ? { edits: e.edits } : {}), createdAt: parseMs(e.createdAt), updatedAt: parseMs(e.updatedAt, parseMs(e.createdAt)),
 });
 
 const personOut = (p) => ({ id: p.id, name: p.name, phone: p.phone || '', note: p.note || '',

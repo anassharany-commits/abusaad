@@ -49,6 +49,7 @@ export const CAPS = {
   view: ['عرض الحركات والرصيد', 'يرى كل السندات والمصروفات ورصيد الصندوق. بدونها يرى من يضيف حركات آخر 30 يوماً فقط.'],
   receipt: ['إضافة سند استلام', 'يسجّل مبالغ مستلمة (تدخل الصندوق).'],
   expense: ['إضافة قيد صرف', 'يسجّل مصروفات (تخرج من الصندوق).'],
+  edit: ['تعديل ما سجّله', 'يعدّل السندات والقيود التي سجّلها بنفسه فقط، ويبقى أثر كل تعديل ظاهراً لك. تحتاج صلاحية الإضافة.'],
   reports: ['عرض التقارير ومشاركتها', 'يرى التقارير اليومية والأسبوعية والشهرية ويشاركها.'],
 };
 export const ledger = () => read(key('ledger.active'), null);
@@ -67,6 +68,8 @@ export const can = {
   get addEntry() { return owner() || (role() === 'entry' && perms().kinds.length > 0); },
   /** إضافة نوع معيّن: receipt (سند استلام) أو expense (قيد صرف). */
   addKind(kind) { return this.addEntry && perms().kinds.includes(kind); },
+  /** تعديل حركة: المالك أي حركة، والمستخدم المضاف ما سجّله بنفسه إن سمح له المالك. */
+  editEntry(e) { return !e.demo && (owner() || (perms().edit && e.by === current()?.email && this.addKind(e.kind))); },
   /** حذف الحركات، والبنود، والرصيد الافتتاحي، والنسخ الاحتياطي والاستعادة، وإدارة المستخدمين: للمالك وحده. */
   get manage() { return owner(); },
 };
@@ -74,11 +77,11 @@ export const can = {
 // ---- صلاحيات المستخدم المضاف (يحددها المالك لكل مستخدم) ----
 export const KINDS = { receipt: 'سند استلام', expense: 'قيد صرف' };
 /**
- * view/reports: عرض الحركات / التقارير. kinds: ما يضيفه (receipt، expense).
+ * view/reports: عرض الحركات / التقارير. kinds: ما يضيفه (receipt، expense). edit: تعديل ما سجّله بنفسه.
  * limit: الحد اليومي لكل نوع (-1 = مفتوح).
  */
-export const DEFAULT_PERMS = { view: true, reports: false, kinds: ['receipt', 'expense'], limit: 10 };
-const OWNER_PERMS = { view: true, reports: true, kinds: ['receipt', 'expense'], limit: -1 };
+export const DEFAULT_PERMS = { view: true, reports: false, kinds: ['receipt', 'expense'], edit: false, limit: 10 };
+const OWNER_PERMS = { view: true, reports: true, kinds: ['receipt', 'expense'], edit: true, limit: -1 };
 /** من يضيف دون صلاحية «العرض» يرى بيانات آخر هذا العدد من الأيام فقط. */
 export const RECENT_DAYS = 30;
 /** أقدم تاريخ يراه المستخدم (null = كل شيء). */
@@ -95,7 +98,7 @@ export function normPerms(p, r = 'entry') {
   return {
     view: typeof p?.view === 'boolean' ? p.view : true,
     reports: typeof p?.reports === 'boolean' ? p.reports : r !== 'entry',
-    kinds, limit: limit === 0 ? 1 : limit,
+    kinds, edit: p?.edit === true && kinds.length > 0, limit: limit === 0 ? 1 : limit,
   };
 }
 /** role لقواعد الخادم: entry إن كان يضيف شيئاً، وإلا viewer. */
@@ -103,7 +106,7 @@ export const roleFor = (p) => (p.kinds.length ? 'entry' : 'viewer');
 export const perms = () => (owner() ? OWNER_PERMS : normPerms(ledger()?.perms, role()));
 /** وصف الصلاحيات المختارة. */
 export function capsText(p) {
-  const on = [p.view && 'view', ...p.kinds, p.reports && 'reports'].filter(Boolean);
+  const on = [p.view && 'view', ...p.kinds, p.edit && 'edit', p.reports && 'reports'].filter(Boolean);
   if (on.length === Object.keys(CAPS).length) return 'كل الصلاحيات';
   return on.map((k) => CAPS[k][0]).join(' · ') || 'بلا صلاحيات';
 }

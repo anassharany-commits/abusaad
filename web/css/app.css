@@ -344,3 +344,6 @@ body.no-moves .tabbar a[data-tab="moves"] { display: none; }
 .pair { display: flex; align-items: flex-end; justify-content: center; gap: 2px; height: 128px; border-bottom: 1px solid var(--sep); }
 .pair span { flex: 0 1 18px; min-width: 2px; background: currentColor; border-radius: 4px 4px 0 0; }
 .tick { display: block; height: 20px; margin-inline: -8px; margin-top: 4px; font-size: 11px; color: var(--muted); text-align: center; white-space: nowrap; }
+.edit-line { display: block; font-size: 14px; }
+.form-actions { flex-wrap: wrap; }
+.form-actions [data-more] { flex: 1 0 100%; }
