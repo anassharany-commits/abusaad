@@ -197,6 +197,20 @@ export async function setCatHidden(id, hidden) {
   const { builtin, ...rest } = cur;
   await write(['cats'], (tx) => { tx.objectStore('cats').put({ ...rest, hidden: !!hidden, createdAt: cur.createdAt || Date.now(), updatedAt: Date.now() }); queue(tx, 'cats', id); });
 }
+/** ترتيب بنود نوع واحد: ids بالترتيب الجديد. يُكتب ما تغيّر موضعه فقط، والبند الجديد يأتي في آخر القائمة. */
+export async function setCatOrder(type, ids) {
+  mustManage();
+  const cats = new Map((await allCats()).filter((c) => c.type === type).map((c) => [c.id, c]));
+  const changed = ids.filter((id) => cats.has(id)).map((id, order) => ({ ...cats.get(id), was: cats.get(id).order, order })).filter((c) => c.was !== c.order);
+  if (!changed.length) return;
+  const now = Date.now();
+  await write(['cats'], (tx) => {
+    for (const { builtin, was, ...c } of changed) {
+      tx.objectStore('cats').put({ ...c, hidden: !!c.hidden, createdAt: c.createdAt || now, updatedAt: now });
+      queue(tx, 'cats', c.id);
+    }
+  });
+}
 /** حذف بند مضاف لم تُسجَّل عليه أي حركة. */
 export async function deleteCat(id) {
   mustManage();

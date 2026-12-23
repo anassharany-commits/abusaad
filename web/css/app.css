@@ -368,3 +368,14 @@ body.no-moves .tabbar a[data-tab="moves"] { display: none; }
 /* المبالغ الكبيرة تظهر كاملة في البطاقات الثابتة */
 #moveStats .stat { padding-inline: 10px; }
 #moveStats .stat b, .home-pin .slip-stub b { font-size: clamp(11px, 3.2vw, 16px); }
+/* نافذة الترتيب اليدوي */
+.order-list .row { gap: 4px; padding: 4px 8px; min-height: 52px; }
+.sheet-nav + .foot { margin-top: 0; }
+.sheet:has(.order-list) { overflow-anchor: none; }   /* وإلا أعاد المتصفح التمرير للخلف مع كل نقلة */
+.order-list .title { min-width: 0; overflow-wrap: anywhere; }
+.order-list .dragging { background: var(--fill); }
+.order-grip { display: grid; place-items: center; width: 40px; height: 44px; flex: none; color: var(--muted); cursor: grab; touch-action: none; -webkit-user-select: none; user-select: none; }
+.dragging .order-grip { cursor: grabbing; }
+.order-no { width: 44px; height: 36px; flex: none; padding: 0; border: 0; border-radius: 8px; background: var(--fill); color: var(--text); font-size: 16px; font-variant-numeric: tabular-nums; text-align: center; }
+.order-btn { display: grid; place-items: center; width: 38px; height: 44px; flex: none; padding: 0; border: 0; background: none; color: var(--accent); cursor: pointer; }
+.order-btn:disabled { color: var(--muted); opacity: .35; }

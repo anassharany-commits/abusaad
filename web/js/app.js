@@ -812,13 +812,14 @@ function vCats() {
         <span class="${KIND_UI[type].tone}">${icon('tag', 18)}</span>
         <span class="grow"><span class="title">${esc(c.name)}${c.hidden ? ' <span class="tag-hidden">مخفي</span>' : ''}</span>
         <span class="muted xs">${num(counts.get(c.id) || 0)} حركة${c.builtin ? ' · بند جاهز' : ''}</span></span>${icon('more', 18, 'chev')}</button>`).join('')}
-      <button class="row link" data-act="newCat" data-kind="${type}">${icon('plus', 18)}<span class="grow">إضافة بند ${type === 'receipt' ? 'استلام' : 'صرف'}</span></button></div>`;
+      <button class="row link" data-act="newCat" data-kind="${type}">${icon('plus', 18)}<span class="grow">إضافة بند ${type === 'receipt' ? 'استلام' : 'صرف'}</span></button>
+      ${list.length > 1 ? `<button class="row link" data-act="orderCats" data-kind="${type}">${icon('sort', 18)}<span class="grow">ترتيب البنود ونقلها</span></button>` : ''}</div>`;
   };
   return navBar({ back: ['#/settings', 'الإعدادات'], title: 'البنود' }) + `
   <div class="page">
     ${group('expense', 'بنود الصرف')}
     ${group('receipt', 'بنود الاستلام')}
-    <p class="foot">البند المخفي لا يظهر عند إضافة حركة جديدة، وتبقى حركاته القديمة كما هي في التقارير. البند المضاف يمكن حذفه إن لم تُسجّل عليه أي حركة.</p>
+    <p class="foot">ترتيب البنود هنا هو ترتيبها عند تسجيل الحركة. البند المخفي لا يظهر عند إضافة حركة جديدة، وتبقى حركاته القديمة كما هي في التقارير. البند المضاف يمكن حذفه إن لم تُسجّل عليه أي حركة.</p>
   </div>`;
 }
 
@@ -1150,6 +1151,81 @@ function actionMenu(items, title = '') {
   sheet(`<div class="dialog">${title ? `<h3>${esc(title)}</h3>` : ''}${items.map((it, i) => `<button class="btn wide ${it.danger ? 'danger-text' : ''}" data-i="${i}">${it.icon ? icon(it.icon, 18) : ''} ${esc(it.label)}</button>`).join('')}
     <button class="btn wide" data-i="-1">إلغاء</button></div>`, (w, close) => {
     w.querySelectorAll('[data-i]').forEach((b) => b.onclick = () => { close(); items[b.dataset.i]?.run(); });
+  });
+}
+
+/**
+ * ترتيب قائمة يدوياً: سحب من المقبض، أو السهمان، أو كتابة رقم الموضع.
+ * عند النقل تتحرك الصفوف المجاورة لا الصف نفسه، فلا ينقطع السحب باللمس ولا يضيع التركيز.
+ */
+function orderSheet(title, items, onSave) {
+  sheet(`<div class="form">
+    <div class="sheet-nav"><button type="button" class="nav-btn" data-close>إلغاء</button><b>${esc(title)}</b><button type="button" class="nav-btn strong" data-save>حفظ</button></div>
+    <p class="foot">اسحب من العلامة ${icon('grip', 14)}، أو استخدم السهمين، أو اكتب رقم الموضع الجديد.</p>
+    <div class="group order-list">${items.map((x) => `<div class="row static" data-id="${esc(x.id)}">
+      <span class="order-grip" aria-hidden="true">${icon('grip', 20)}</span>
+      <span class="grow title">${esc(x.name)}</span>
+      <input class="order-no" inputmode="numeric" autocomplete="off" aria-label="موضع ${esc(x.name)}">
+      <button type="button" class="order-btn" data-step="-1" aria-label="نقل ${esc(x.name)} لأعلى">${icon('up', 20)}</button>
+      <button type="button" class="order-btn" data-step="1" aria-label="نقل ${esc(x.name)} لأسفل">${icon('down', 20)}</button></div>`).join('')}</div></div>`, (w, close) => {
+    const list = $('.order-list', w), box = $('.sheet', w), rows = () => [...list.children];
+    const number = () => rows().forEach((r, i, a) => {
+      $('.order-no', r).value = num(i + 1);
+      $('[data-step="-1"]', r).disabled = !i; $('[data-step="1"]', r).disabled = i === a.length - 1;
+    });
+    const moveTo = (row, to) => {
+      for (let i = rows().indexOf(row); i < to && row.nextElementSibling; i++) row.before(row.nextElementSibling);
+      for (let i = rows().indexOf(row); i > to && row.previousElementSibling; i--) row.after(row.previousElementSibling);
+      number();
+    };
+    number();
+    list.onclick = (e) => {
+      const b = e.target.closest('[data-step]');
+      if (b) { const r = b.closest('.row'); moveTo(r, rows().indexOf(r) + Number(b.dataset.step)); }
+    };
+    list.onchange = (e) => {
+      const r = e.target.closest('.row'), n = parseNumber(e.target.value);
+      if (!n) { number(); return; }
+      moveTo(r, Math.min(Math.max(Math.round(n), 1), rows().length) - 1);
+      r.scrollIntoView({ block: 'center' });
+    };
+    let droppedAt = -1e9;
+    list.onpointerdown = (e) => {
+      const grip = e.target.closest('.order-grip');
+      if (!grip || e.button) return;
+      e.preventDefault();
+      const row = grip.closest('.row'), id = e.pointerId;
+      let y = e.clientY, on = true;
+      const mid = (el) => { const r = el.getBoundingClientRect(); return r.top + r.height / 2; };
+      const place = () => {
+        while (row.nextElementSibling && y > mid(row.nextElementSibling)) row.before(row.nextElementSibling);
+        while (row.previousElementSibling && y < mid(row.previousElementSibling)) row.after(row.previousElementSibling);
+      };
+      const tick = () => {   // قرب الحافة: تتحرك القائمة مع السحب
+        if (!on) return;
+        const r = box.getBoundingClientRect();
+        const d = y < r.top + 90 ? -8 : y > r.bottom - 60 ? 8 : 0;
+        if (d) { box.scrollTop += d; place(); }
+        requestAnimationFrame(tick);
+      };
+      const move = (ev) => { if (ev.pointerId === id) { y = ev.clientY; place(); } };
+      const end = (ev) => {
+        if (ev.pointerId !== id) return;
+        on = false; droppedAt = performance.now(); row.classList.remove('dragging'); number();
+        window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', end); window.removeEventListener('pointercancel', end);
+      };
+      row.classList.add('dragging');
+      window.addEventListener('pointermove', move); window.addEventListener('pointerup', end); window.addEventListener('pointercancel', end);
+      requestAnimationFrame(tick);
+    };
+    // إفلات الصف خارج النافذة لا يُحسب ضغطة إغلاق
+    w.addEventListener('click', (e) => { if (e.target === w && performance.now() - droppedAt < 100) e.stopImmediatePropagation(); }, true);
+    $('[data-close]', w).onclick = close;
+    $('[data-save]', w).onclick = async (e) => {
+      e.currentTarget.disabled = true;
+      try { await onSave(rows().map((r) => r.dataset.id)); close(); toast('حُفظ الترتيب', 'ok'); }
+      catch (x) { $('[data-save]', w).disabled = false; toast(x.message || String(x), 'bad'); }
+    };
   });
 }
 
@@ -1541,6 +1617,8 @@ const actions = {
   newEntry: (el) => entryForm(el.dataset.kind || 'receipt'),
   viewEntry: (el) => { const e = data.entries.find((x) => x.id === el.dataset.id); if (e) entryView(e); },
   newCat: (el) => catForm(el.dataset.kind),
+  orderCats: (el) => orderSheet(el.dataset.kind === 'receipt' ? 'ترتيب بنود الاستلام' : 'ترتيب بنود الصرف',
+    data.cats.filter((c) => c.type === el.dataset.kind).map((c) => ({ id: c.id, name: c.name + (c.hidden ? ' (مخفي)' : '') })), (ids) => db.setCatOrder(el.dataset.kind, ids)),
   newPerson: () => personForm(),
   viewPerson: (el) => personSheet(el.dataset.id),
   catMenu: (el) => {
