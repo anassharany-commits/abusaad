@@ -42,14 +42,14 @@ async function render() {
   if (r.name !== 'reports') ui.source = 'real';
   if (isDemo()) data = mockData(data.cats);
   // الصلاحيات: الصفحات غير المسموحة تعود للرئيسية.
-  if ((r.name === 'moves' && !can.moves) || (r.name === 'reports' && !can.reports) || (r.name === 'people' && !can.viewEntries)
+  if ((['moves', 'all'].includes(r.name) && !can.moves) || (r.name === 'reports' && !can.reports) || (r.name === 'people' && !can.viewEntries)
     || (['restore', 'users', 'cats'].includes(r.name) && !can.manage)) { go('#/'); return; }
   document.body.classList.toggle('no-moves', !can.moves);
   document.body.classList.toggle('no-reports', !can.reports);
   const key = r.name + '/' + r.id;
-  const views = { home: vHome, moves: vMoves, reports: vReports, settings: vSettings, restore: vRestore, users: vUsers, cats: vCats, people: vPeople };
+  const views = { home: vHome, moves: vMoves, all: vAll, reports: vReports, settings: vSettings, restore: vRestore, users: vUsers, cats: vCats, people: vPeople };
   view.innerHTML = (views[r.name] || vHome)(r.id);
-  const tab = { restore: 'settings', users: 'settings', cats: 'settings', people: 'home' }[r.name] || r.name;
+  const tab = { restore: 'settings', users: 'settings', cats: 'settings', people: 'home', all: 'moves' }[r.name] || r.name;
   document.querySelectorAll('.tabbar a').forEach((a) => a.classList.toggle('on', a.dataset.tab === tab));
   if (key !== lastRoute) { window.scrollTo(0, 0); lastRoute = key; }
   if (r.name === 'moves') renderMoveList();
@@ -111,8 +111,12 @@ const countOf = (n, kind) => (n === 2 ? KIND_UI[kind].two : `${num(n)} ${KIND_UI
 const entryBar = () => {
   const btns = Object.keys(KIND_UI).filter((k) => can.addKind(k)).map((k) =>
     `<button class="btn ${KIND_UI[k].btn}" data-act="newEntry" data-kind="${k}">${icon(KIND_UI[k].ic, 20)} ${KIND_UI[k].title}</button>`);
-  return btns.length ? `<div class="bottom-bar two">${btns.join('')}</div>` : '';
+  return `<div class="bottom-bar">${btns.length ? `<div class="bar-btns">${btns.join('')}</div>` : ''}
+    <nav class="bar-links" aria-label="الكشف الكامل">${Object.keys(ALL_OF).map((k) =>
+    `<a href="#/all/${k}">${icon('list', 16)} ${ALL_OF[k]}</a>`).join('')}</nav></div>`;
 };
+/** صفحات الكشف الكامل لكل نوع (بلا فترة). */
+const ALL_OF = { receipt: 'كل سندات الاستلام', expense: 'كل المصروفات' };
 const hasEntryBar = () => can.addKind('receipt') || can.addKind('expense');
 
 const catName = (e) => data.catsById.get(e.catId)?.name || e.catName || '—';
@@ -190,11 +194,33 @@ function vMoves() {
     ${seg('mkind', [['all', 'الكل'], ['receipt', 'الاستلام'], ['expense', 'الصرف']])}
     ${since ? '' : seg('mper', [['today', 'اليوم'], ['week', 'الأسبوع'], ['month', 'الشهر'], ['all', 'الكل']])}
     <div class="stats3" id="moveStats"></div>` }) + `
-  <div class="page ${hasEntryBar() ? 'with-bottom' : ''}">
+  <div class="page with-bottom ${hasEntryBar() ? 'with-links' : 'links-only'}">
     ${since ? `<div class="note">${icon('lock', 20)}<div class="sm">تظهر لك حركات آخر ${num(acct.RECENT_DAYS)} يوماً فقط حسب صلاحيتك.</div></div>` : ''}
     <div id="moveList"></div>
   </div>
   ${entryBar()}`;
+}
+
+/** كل سندات الاستلام أو كل المصروفات من أول يوم، مجمّعة بالشهر، الأحدث أولاً. */
+function vAll(kind) {
+  if (!Object.hasOwn(ALL_OF, kind)) kind = 'receipt';
+  const isIn = kind === 'receipt', tone = KIND_UI[kind].tone, since = acct.viewSince();
+  const es = data.entries.filter((e) => e.kind === kind && (!since || e.date >= since))
+    .sort((a, b) => b.date.localeCompare(a.date) || b.createdAt - a.createdAt);
+  const sum = (list) => list.reduce((t, e) => t + e.amount, 0);
+  const months = new Map();
+  for (const e of es) { const k = e.date.slice(0, 7); if (!months.has(k)) months.set(k, []); months.get(k).push(e); }
+  return navBar({ back: ['#/moves', 'الحركات'], title: ALL_OF[kind], below: `
+    <div class="kpis">
+      <div class="stat"><span class="muted sm">${isIn ? 'إجمالي المقبوضات' : 'إجمالي المصروفات'}</span><b class="mono big ${tone}">${money(sum(es))}</b></div>
+      <div class="stat"><span class="muted sm">العدد</span><b class="mono big">${num(es.length)} ${isIn ? 'سند' : 'قيد'}</b></div>
+    </div>` }) + `
+  <div class="page">
+    ${since ? `<div class="note">${icon('lock', 20)}<div class="sm">تظهر لك حركات آخر ${num(acct.RECENT_DAYS)} يوماً فقط حسب صلاحيتك.</div></div>` : ''}
+    ${[...months].map(([k, items]) => `
+    <div class="sec-head"><span>${fmtDate(`${k}-01`, { month: 'long', year: 'numeric' })} · ${num(items.length)}</span><b class="mono">${money(sum(items))}</b></div>
+    <div class="group">${items.map((e) => moveRow(e, true)).join('')}</div>`).join('') || empty('list', isIn ? 'لا توجد سندات استلام' : 'لا توجد مصروفات', '')}
+  </div>`;
 }
 
 function renderMoveList() {
@@ -219,7 +245,7 @@ function renderMoveList() {
       ${stat('الصافي', s.net, '', s.net < 0 ? 'tone-danger' : '')}`;
   box.innerHTML = `${es.length ? [...days].map(([day, items]) => `
     <div class="sec-head"><span>${fmtDate(day)}</span>${dayNet(items)}</div>
-    <div class="group">${items.map(moveRow).join('')}</div>`).join('')
+    <div class="group">${items.map((e) => moveRow(e)).join('')}</div>`).join('')
     : q ? empty('search', 'لا نتائج', `لا توجد حركة تطابق «${esc(q)}».`)
       : empty('list', 'لا توجد حركات في هذه الفترة', hasEntryBar() ? 'سجّل سند استلام أو قيد صرف من الأزرار بالأسفل.' : '')}`;
 }

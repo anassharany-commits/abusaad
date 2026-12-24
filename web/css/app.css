@@ -231,8 +231,8 @@ body.pin-locked .tabbar { visibility: hidden; }
 body.no-reports .tabbar a[data-tab="reports"],
 body.no-moves .tabbar a[data-tab="moves"] { display: none; }
 /* زرّا الإدخال: قيد جديد وسند استلام */
-.bottom-bar.two { display: flex; gap: 10px; justify-content: center; }
-.bottom-bar.two .btn { flex: 1; max-width: 340px; margin: 0; justify-content: center; }
+.bar-btns { display: flex; gap: 10px; justify-content: center; }
+.bar-btns .btn { flex: 1; max-width: 340px; margin: 0; justify-content: center; }
 .btn.success { background: var(--success); color: #fff; font-weight: 600; }
 .perm-box[hidden] { display: none; }
 /* أسطر الكميات / المبالغ في نموذج القيد والسند */
@@ -379,3 +379,10 @@ body.no-moves .tabbar a[data-tab="moves"] { display: none; }
 .order-no { width: 44px; height: 36px; flex: none; padding: 0; border: 0; border-radius: 8px; background: var(--fill); color: var(--text); font-size: 16px; font-variant-numeric: tabular-nums; text-align: center; }
 .order-btn { display: grid; place-items: center; width: 38px; height: 44px; flex: none; padding: 0; border: 0; background: none; color: var(--accent); cursor: pointer; }
 .order-btn:disabled { color: var(--muted); opacity: .35; }
+/* الحركات: روابط الكشف الكامل تحت زري الإدخال */
+.bar-links { display: flex; gap: 10px; justify-content: center; margin-top: 8px; }
+.bar-links a { flex: 1; max-width: 340px; display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 40px; border-radius: 10px;
+  background: var(--fill); color: var(--accent); font-size: 14px; text-decoration: none; white-space: nowrap; }
+.bar-links a:active { opacity: .75; }
+.page.with-bottom.with-links { padding-bottom: 144px; }
+.page.with-bottom.links-only { padding-bottom: 80px; }
