@@ -14,7 +14,7 @@ import { esc, money, num, parseNumber, toMinor, settings, today, ymd, fmtDate, f
 const APP_NAME = 'SAAD';
 const $ = (s, r = document) => r.querySelector(s);
 const view = $('#view');
-const ui = { search: '', mkind: 'all', mper: 'month', period: 'month', offset: 0, source: 'real',
+const ui = { search: '', allSearch: '', mkind: 'all', mper: 'month', period: 'month', offset: 0, source: 'real',
   from: rep.currentRange('month').from, to: today(), day: today() };
 let data = { entries: [], deleted: [], cats: [], catsById: new Map(), people: [], peopleById: new Map(), meta: { opening: 0, org: '' } };
 let lastRoute = '';
@@ -47,12 +47,17 @@ async function render() {
   document.body.classList.toggle('no-moves', !can.moves);
   document.body.classList.toggle('no-reports', !can.reports);
   const key = r.name + '/' + r.id;
+  if (key !== lastRoute) ui.allSearch = '';
+  const typing = document.activeElement?.matches('#search, #allSearch') ? document.activeElement : null;   // مزامنة أثناء الكتابة لا تقطعها
   const views = { home: vHome, moves: vMoves, all: vAll, reports: vReports, settings: vSettings, restore: vRestore, users: vUsers, cats: vCats, people: vPeople };
   view.innerHTML = (views[r.name] || vHome)(r.id);
   const tab = { restore: 'settings', users: 'settings', cats: 'settings', people: 'home', all: 'moves' }[r.name] || r.name;
   document.querySelectorAll('.tabbar a').forEach((a) => a.classList.toggle('on', a.dataset.tab === tab));
   if (key !== lastRoute) { window.scrollTo(0, 0); lastRoute = key; }
   if (r.name === 'moves') renderMoveList();
+  if (r.name === 'all') renderAllList();
+  const field = typing && $(`#${typing.id}`);
+  if (field) { field.focus({ preventScroll: true }); field.setSelectionRange(typing.selectionStart, typing.selectionEnd); }
   const ps = $('#psearch');
   if (ps) ps.oninput = () => { ui.psearch = ps.value; const l = ledgerOf(); $('#peopleList').innerHTML = peopleListHtml(l.filter((r) => r.outstanding > 0).sort((a, b) => b.outstanding - a.outstanding), l.filter((r) => r.outstanding <= 0), ps.value); };
   if (r.name === 'restore') loadCloudList();
@@ -201,26 +206,59 @@ function vMoves() {
   ${entryBar()}`;
 }
 
-/** كل سندات الاستلام أو كل المصروفات من أول يوم، مجمّعة بالشهر، الأحدث أولاً. */
+/** مطابقة البحث: الاسم والبند والملاحظة، أو رقم السند أو المبلغ. */
+function matcher(text) {
+  const q = text.trim(), qn = parseNumber(q), k = db.searchKey(q);
+  return (e) => !k || [e.party, e.note, catName(e)].some((x) => db.searchKey(x).includes(k))
+    || (qn && (Number(e.no) === qn || e.amount === toMinor(qn)));
+}
+
+const ALL_SORTS = { newest: 'الأحدث', oldest: 'الأقدم', high: 'الأعلى مبلغاً', low: 'الأقل مبلغاً', cat: 'البند', party: 'الاسم' };
+const allSort = () => (Object.hasOwn(ALL_SORTS, settings.allSort) ? settings.allSort : 'newest');
+
+/** كل سندات الاستلام أو كل المصروفات من أول يوم، مع بحث وترتيب. */
 function vAll(kind) {
   if (!Object.hasOwn(ALL_OF, kind)) kind = 'receipt';
-  const isIn = kind === 'receipt', tone = KIND_UI[kind].tone, since = acct.viewSince();
-  const es = data.entries.filter((e) => e.kind === kind && (!since || e.date >= since))
-    .sort((a, b) => b.date.localeCompare(a.date) || b.createdAt - a.createdAt);
-  const sum = (list) => list.reduce((t, e) => t + e.amount, 0);
-  const months = new Map();
-  for (const e of es) { const k = e.date.slice(0, 7); if (!months.has(k)) months.set(k, []); months.get(k).push(e); }
+  const since = acct.viewSince();
   return navBar({ back: ['#/moves', 'الحركات'], title: ALL_OF[kind], below: `
-    <div class="kpis">
-      <div class="stat"><span class="muted sm">${isIn ? 'إجمالي المقبوضات' : 'إجمالي المصروفات'}</span><b class="mono big ${tone}">${money(sum(es))}</b></div>
-      <div class="stat"><span class="muted sm">العدد</span><b class="mono big">${num(es.length)} ${isIn ? 'سند' : 'قيد'}</b></div>
-    </div>` }) + `
+    <div class="search-row">
+      <label class="search">${icon('search', 18)}<input id="allSearch" type="search" placeholder="اسم، بند، رقم، مبلغ" value="${esc(ui.allSearch)}" autocomplete="off"></label>
+      <button class="sort-btn" data-act="allSort" aria-label="الترتيب حسب: ${ALL_SORTS[allSort()]}">${icon('sort', 16)}${ALL_SORTS[allSort()]}</button>
+    </div>
+    <div class="kpis" id="allStats"></div>` }) + `
   <div class="page">
     ${since ? `<div class="note">${icon('lock', 20)}<div class="sm">تظهر لك حركات آخر ${num(acct.RECENT_DAYS)} يوماً فقط حسب صلاحيتك.</div></div>` : ''}
-    ${[...months].map(([k, items]) => `
-    <div class="sec-head"><span>${fmtDate(`${k}-01`, { month: 'long', year: 'numeric' })} · ${num(items.length)}</span><b class="mono">${money(sum(items))}</b></div>
-    <div class="group">${items.map((e) => moveRow(e, true)).join('')}</div>`).join('') || empty('list', isIn ? 'لا توجد سندات استلام' : 'لا توجد مصروفات', '')}
+    <div id="allList" data-kind="${kind}"></div>
   </div>`;
+}
+
+/** التواريخ مجمّعة بالشهر، والبند والاسم كل منهما مجموعة (الأعلى مجموعاً أولاً)، والمبلغ قائمة واحدة. */
+function renderAllList() {
+  const box = $('#allList');
+  if (!box) return;
+  const { kind } = box.dataset, isIn = kind === 'receipt', since = acct.viewSince(), by = allSort(), q = ui.allSearch.trim();
+  const match = matcher(q);
+  const newest = (a, b) => b.date.localeCompare(a.date) || b.createdAt - a.createdAt;
+  const order = { oldest: (a, b) => newest(b, a), high: (a, b) => b.amount - a.amount || newest(a, b), low: (a, b) => a.amount - b.amount || newest(a, b) }[by] || newest;
+  const es = data.entries.filter((e) => e.kind === kind && (!since || e.date >= since) && match(e)).sort(order);
+  const sum = (list) => list.reduce((t, e) => t + e.amount, 0);
+  const groupOf = {
+    high: () => ['', ''], low: () => ['', ''],
+    cat: (e) => [e.catId || catName(e), catName(e)],
+    party: (e) => { const k = db.searchKey(e.party); return [k, k ? e.party : 'بدون اسم']; },
+  }[by] || ((e) => [e.date.slice(0, 7), fmtDate(`${e.date.slice(0, 7)}-01`, { month: 'long', year: 'numeric' })]);
+  const groups = new Map();
+  for (const e of es) { const [k, title] = groupOf(e); if (!groups.has(k)) groups.set(k, { k, title, items: [] }); groups.get(k).items.push(e); }
+  const list = [...groups.values()];
+  if (by === 'cat' || by === 'party') list.sort((a, b) => (by === 'party' && !a.k - !b.k) || sum(b.items) - sum(a.items));
+
+  $('#allStats').innerHTML = `
+      <div class="stat"><span class="muted sm">${q ? 'مجموع النتائج' : isIn ? 'إجمالي المقبوضات' : 'إجمالي المصروفات'}</span><b class="mono big ${KIND_UI[kind].tone}">${money(sum(es))}</b></div>
+      <div class="stat"><span class="muted sm">العدد</span><b class="mono big">${num(es.length)} ${isIn ? 'سند' : 'قيد'}</b></div>`;
+  box.innerHTML = list.map(({ title, items }) => `
+    ${title ? `<div class="sec-head"><span>${esc(title)} · ${num(items.length)}</span><b class="mono">${money(sum(items))}</b></div>` : ''}
+    <div class="group">${items.map((e) => moveRow(e, true)).join('')}</div>`).join('')
+    || (q ? empty('search', 'لا نتائج', `لا يوجد ما يطابق «${esc(q)}».`) : empty('list', isIn ? 'لا توجد سندات استلام' : 'لا توجد مصروفات', ''));
 }
 
 function renderMoveList() {
@@ -230,9 +268,7 @@ function renderMoveList() {
   const t = today();
   const from = since || { today: t, week: rep.currentRange('week').from, month: rep.currentRange('month').from, all: '0000' }[ui.mper];
   const q = ui.search.trim();
-  const qn = parseNumber(q), k = db.searchKey(q);
-  const match = (e) => !k || [e.party, e.note, catName(e)].some((x) => db.searchKey(x).includes(k))
-    || (qn && (Number(e.no) === qn || e.amount === toMinor(qn)));
+  const match = matcher(q);
   const es = data.entries.filter((e) => e.date >= from && (ui.mkind === 'all' || e.kind === ui.mkind) && match(e))
     .sort((a, b) => b.date.localeCompare(a.date) || b.createdAt - a.createdAt);
   const s = rep.summarize(es, '0000', null);
@@ -1639,6 +1675,8 @@ const actions = {
     toast(cloud.STATUS[cloud.state.status][0], cloud.state.status === 'ok' ? 'ok' : '');
   },
   seg: (el) => { ui[el.dataset.key] = el.dataset.val; if (el.dataset.key === 'period') ui.offset = 0; render(); window.scrollTo(0, 0); },
+  allSort: () => actionMenu(Object.entries(ALL_SORTS).map(([v, l]) => ({ label: `${allSort() === v ? '✓ ' : ''}${l}`,
+    run: () => { settings.allSort = v; render(); window.scrollTo(0, 0); } })), 'الترتيب حسب'),
   shift: (el) => { ui.offset = Math.min(0, ui.offset + Number(el.dataset.val)); render(); },
   newEntry: (el) => entryForm(el.dataset.kind || 'receipt'),
   viewEntry: (el) => { const e = data.entries.find((x) => x.id === el.dataset.id); if (e) entryView(e); },
@@ -1769,6 +1807,7 @@ document.addEventListener('change', (e) => {
 });
 document.addEventListener('input', (e) => {
   if (e.target.id === 'search') { ui.search = e.target.value; renderMoveList(); window.scrollTo(0, 0); }
+  if (e.target.id === 'allSearch') { ui.allSearch = e.target.value; renderAllList(); window.scrollTo(0, 0); }
 });
 
 // ---------------------------------------------------------------- شاشة الدخول

@@ -7,6 +7,8 @@ export const settings = {
   set digits(v) { localStorage.setItem('abs.set.digits', v); },
   get weekStart() { return Number(localStorage.getItem('abs.set.weekStart') ?? 6); }, // 6 = السبت
   set weekStart(v) { localStorage.setItem('abs.set.weekStart', String(v)); },
+  get allSort() { return localStorage.getItem('abs.set.allSort') || 'newest'; }, // ترتيب «كل سندات الاستلام» و«كل المصروفات»
+  set allSort(v) { localStorage.setItem('abs.set.allSort', v); },
 };
 
 

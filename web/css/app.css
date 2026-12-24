@@ -386,3 +386,8 @@ body.no-moves .tabbar a[data-tab="moves"] { display: none; }
 .bar-links a:active { opacity: .75; }
 .page.with-bottom.with-links { padding-bottom: 144px; }
 .page.with-bottom.links-only { padding-bottom: 80px; }
+/* كل السندات: البحث وزر الترتيب في سطر واحد */
+.search-row { display: flex; gap: 8px; }
+.search-row .search { flex: 1; min-width: 0; }
+.sort-btn { flex: none; display: inline-flex; align-items: center; gap: 6px; height: 38px; padding: 0 12px; border: 0; border-radius: 10px; background: var(--fill); color: var(--accent); font: inherit; font-size: 14px; white-space: nowrap; cursor: pointer; }
+.sort-btn:active { opacity: .75; }
